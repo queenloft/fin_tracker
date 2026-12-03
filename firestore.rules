@@ -1,0 +1,137 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/fleet_users/$(request.auth.uid));
+    }
+
+    function isOwner() {
+      return isSignedIn() && userDoc().exists && userDoc().data.role == 'owner';
+    }
+
+    function isActiveDriver() {
+      return isSignedIn()
+        && userDoc().exists
+        && userDoc().data.role == 'driver'
+        && userDoc().data.isActive == true;
+    }
+
+    function assignedVehicleId() {
+      return userDoc().data.assignedVehicleId;
+    }
+
+    function assignedDriverId() {
+      return userDoc().data.driverId;
+    }
+
+    // Users collection: users can read/update only their own profile; owner manages all.
+    match /fleet_users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isOwner());
+      allow create: if isSignedIn() && request.auth.uid == uid;
+      allow update: if isOwner() || (
+        isSignedIn() && request.auth.uid == uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.assignedVehicleId == resource.data.assignedVehicleId
+      );
+    }
+
+    // Drivers collection: owner has full access; driver can read own driver profile only.
+    match /fleet_drivers/{driverId} {
+      allow read: if isOwner() || (
+        isSignedIn() && (
+          resource.data.authUid == request.auth.uid ||
+          resource.data.mobileNumber == request.auth.token.phone_number
+        )
+      );
+      allow create, delete: if isOwner();
+      allow update: if isOwner() || (
+        isSignedIn()
+        && resource.data.pinCode == request.resource.data.pinCode
+        && resource.data.assignedVehicleId == request.resource.data.assignedVehicleId
+        && resource.data.status == resource.data.status
+      );
+    }
+
+    // Vehicles collection: owner full access; active driver can read & update live telemetry ONLY for assigned vehicle.
+    match /fleet_vehicles/{vehicleId} {
+      allow read: if isOwner() || (isActiveDriver() && assignedVehicleId() == vehicleId);
+      allow create, delete: if isOwner();
+      allow update: if isOwner() || (
+        isActiveDriver()
+        && assignedVehicleId() == vehicleId
+        && request.resource.data.currentDriverId == resource.data.currentDriverId
+        && request.resource.data.registrationNumber == resource.data.registrationNumber
+      );
+    }
+
+    // Trips collection: owner reads all; driver reads/creates/updates ONLY own assigned vehicle & driverId.
+    match /fleet_trips/{tripId} {
+      allow read: if isOwner() || (
+        isActiveDriver()
+        && resource.data.vehicleId == assignedVehicleId()
+        && resource.data.driverId == assignedDriverId()
+      );
+      allow create: if isOwner() || (
+        isActiveDriver()
+        && request.resource.data.vehicleId == assignedVehicleId()
+        && request.resource.data.driverId == assignedDriverId()
+      );
+      allow update: if isOwner() || (
+        isActiveDriver()
+        && resource.data.vehicleId == assignedVehicleId()
+        && resource.data.driverId == assignedDriverId()
+        && request.resource.data.vehicleId == resource.data.vehicleId
+        && request.resource.data.driverId == resource.data.driverId
+      );
+    }
+
+    // Location history: owner reads all; driver reads/writes ONLY own assigned vehicle & driverId.
+    match /fleet_location_history/{pointId} {
+      allow read: if isOwner() || (
+        isActiveDriver() && resource.data.vehicleId == assignedVehicleId()
+      );
+      allow create, update: if isOwner() || (
+        isActiveDriver()
+        && request.resource.data.vehicleId == assignedVehicleId()
+        && request.resource.data.driverId == assignedDriverId()
+        && request.resource.data.latitude >= -90 && request.resource.data.latitude <= 90
+        && request.resource.data.longitude >= -180 && request.resource.data.longitude <= 180
+      );
+    }
+
+    // Alerts: owner reads/updates all; active driver can create alerts only for own assigned vehicle.
+    match /fleet_alerts/{alertId} {
+      allow read, update, delete: if isOwner();
+      allow create: if isOwner() || (
+        isActiveDriver() && request.resource.data.vehicleId == assignedVehicleId()
+      );
+    }
+
+    // Maintenance records: owner only.
+    match /fleet_maintenance/{recordId} {
+      allow read, write: if isOwner();
+    }
+
+    // Expenses: owner full access; active driver can add/view expenses for their assigned vehicle.
+    match /fleet_expenses/{expenseId} {
+      allow read: if isOwner() || (
+        isActiveDriver() && resource.data.vehicleId == assignedVehicleId()
+      );
+      allow create: if isOwner() || (
+        isActiveDriver() && request.resource.data.vehicleId == assignedVehicleId()
+      );
+      allow update, delete: if isOwner();
+    }
+
+    // Login audit logs: anyone attempting sign-in can append a log; only owner can read.
+    match /fleet_login_logs/{logId} {
+      allow create: if true;
+      allow read: if isOwner();
+      allow update, delete: if false;
+    }
+  }
+}

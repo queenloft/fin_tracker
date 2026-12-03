@@ -1,5 +1,14 @@
 import 'package:flutter/material.dart';
 
+class AppColors {
+  static const Color primaryPurple = AppTheme.primaryColor;
+  static const Color secondaryPurple = AppTheme.secondaryColor;
+  static const Color incomeGreen = AppTheme.incomeColor;
+  static const Color expenseRed = AppTheme.expenseColor;
+  static const Color warningAmber = AppTheme.warningColor;
+  static const Color infoBlue = AppTheme.infoColor;
+}
+
 class AppTheme {
   // Primary colors
   static const Color primaryColor = Color(0xFF6366F1); // Indigo
@@ -12,10 +21,11 @@ class AppTheme {
   static const Color cardColor = Colors.white;
 
   // Dark Background colors
-  static const Color darkBackgroundColor = Color(0xFF0F172A); // Slate 900
-  static const Color darkSurfaceColor = Color(0xFF1E293B); // Slate 800
-  static const Color darkCardColor = Color(0xFF1E293B);
-  static const Color darkCardBorder = Color(0xFF334155); // Slate 700
+  static const Color darkBackgroundColor = Color(0xFF080C14); // Ultra-deep dark OLED
+  static const Color darkSurfaceCard = Color(0xFF131B2E);
+  static const Color darkSurfaceColor = Color(0xFF131B2E); // Deep slate glass
+  static const Color darkCardColor = Color(0xFF131B2E);
+  static const Color darkCardBorder = Color(0x2AFFFFFF); // Soft translucent glass border
 
   // Text colors - Light
   static const Color textPrimary = Color(0xFF111827);
@@ -225,7 +235,7 @@ class AppTheme {
     // Input decoration theme
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: const Color(0xFF0F172A),
+      fillColor: const Color(0xFF080C14),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(12),
         borderSide: const BorderSide(color: darkCardBorder),
@@ -247,7 +257,7 @@ class AppTheme {
 
     // Chip theme
     chipTheme: ChipThemeData(
-      backgroundColor: const Color(0xFF1E293B),
+      backgroundColor: const Color(0xFF131B2E),
       selectedColor: primaryColor.withOpacity(0.3),
       labelStyle: const TextStyle(color: darkTextPrimary, fontSize: 13),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),

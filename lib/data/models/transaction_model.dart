@@ -1,3 +1,5 @@
+import '../../services/parser_service.dart';
+
 class TransactionModel {
   final String id;
   final DateTime dateTime;
@@ -18,6 +20,12 @@ class TransactionModel {
     required this.bankName,
     required this.rawSms,
   });
+
+  // Computed SMS intelligence getters (non-breaking, derived on the fly from rawSms)
+  String get paymentMode => ParserService.extractPaymentMode(rawSms, bankName);
+  String? get utrNumber => ParserService.extractUtrOrRef(rawSms);
+  String? get accountLast4 => ParserService.extractAccountLast4(rawSms);
+  double? get postTransactionBalance => ParserService.extractAvailableBalance(rawSms);
 
   // Convert to Map for database storage
   Map<String, dynamic> toMap() {
@@ -56,6 +64,85 @@ class TransactionModel {
       'Subscriptions',
     ];
     return uselessCategories.contains(category);
+  }
+
+  /// Checks whether this transaction is a Credit Charge / Credit Card / EMI, AutoPay / Mandate, or Subscription
+  bool isCreditAutoPayOrSubscription() {
+    if (isCredit || category == 'Self Transfer') return false;
+
+    final catLower = category.trim().toLowerCase();
+    if (catLower == 'credit, autopay & subscriptions' ||
+        catLower == 'subscriptions' ||
+        catLower == 'subscription' ||
+        catLower == 'emi') {
+      return true;
+    }
+
+    final mode = paymentMode;
+    if (mode == 'AutoPay' || mode == 'Credit Card') {
+      return true;
+    }
+
+    final combined = '${description.toLowerCase()} ${rawSms.toLowerCase()}';
+    const keywords = [
+      'autopay',
+      'auto pay',
+      'auto-pay',
+      'auto-debit',
+      'autodebit',
+      'auto debit',
+      'e-mandate',
+      'emandate',
+      'mandate',
+      'nach',
+      'ecs',
+      'standing instruction',
+      'si debit',
+      'recurring',
+      'subscription',
+      'membership',
+      'netflix',
+      'amazon prime',
+      'prime video',
+      'hotstar',
+      'disney',
+      'spotify',
+      'youtube premium',
+      'apple music',
+      'icloud',
+      'google one',
+      'chatgpt',
+      'openai',
+      'claude',
+      'sonyliv',
+      'zee5',
+      'jiocinema',
+      'credit card',
+      'credit charge',
+      'finance charge',
+      'late fee',
+      'annual fee',
+      'card fee',
+      'processing fee',
+      'surcharge',
+      'interest charged',
+      'emi',
+      'loan',
+      'installment',
+      'bajaj finance',
+      'cred',
+      'onecard',
+      'slice',
+      'lazypay',
+      'simpl',
+    ];
+
+    for (final kw in keywords) {
+      if (combined.contains(kw)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   // Copy with method for updates

@@ -4,11 +4,15 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   cloud_firestore
+  connectivity_plus
   firebase_auth
   firebase_core
+  flutter_tts
   geolocator_windows
   permission_handler_windows
+  printing
   smart_auth
+  speech_to_text_windows
   url_launcher_windows
 )
 

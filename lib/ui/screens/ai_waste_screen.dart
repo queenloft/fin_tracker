@@ -5,7 +5,6 @@ import '../../providers/analytics_provider.dart';
 import '../../providers/transaction_provider.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../core/theme/app_theme.dart';
-import '../../core/constants/app_constants.dart';
 import '../../services/analytics_service.dart';
 
 class AiWasteScreen extends StatelessWidget {
@@ -47,31 +46,104 @@ class AiWasteScreen extends StatelessWidget {
           final wastedTotal = analytics.uselessSpends;
           final wastedPct = analytics.uselessSpendPercentage;
           final bankBreakdown = analytics.bankBreakdown;
+          final nws = analytics.needsWantsSavings;
+          final commitments = analytics.recurringCommitments;
+          final paymentModes = analytics.paymentModeBreakdown;
 
           return CustomScrollView(
             physics: const BouncingScrollPhysics(),
             slivers: [
+              // Synchronized Time Filter Pills
+              SliverToBoxAdapter(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                  child: Row(
+                    children: [
+                      _buildTimeRangePill('Today', DateRangeType.today, txnProvider, isDark),
+                      const SizedBox(width: 8),
+                      _buildTimeRangePill('This Week', DateRangeType.week, txnProvider, isDark),
+                      const SizedBox(width: 8),
+                      _buildTimeRangePill('This Month', DateRangeType.month, txnProvider, isDark),
+                      const SizedBox(width: 8),
+                      _buildTimeRangePill('6 Months', DateRangeType.sixMonths, txnProvider, isDark),
+                      const SizedBox(width: 8),
+                      _buildTimeRangePill('This Year', DateRangeType.year, txnProvider, isDark),
+                      const SizedBox(width: 8),
+                      _buildTimeRangePill('All Time', DateRangeType.all, txnProvider, isDark),
+                    ],
+                  ),
+                ),
+              ),
+
               // Hero: Waste of Money Card
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
                   child: _buildWasteHeroCard(context, wastedTotal, wastedPct, txnProvider, isDark),
                 ),
               ),
+
+              // 50/30/20 Needs vs Wants vs Savings Breakdown Card
+              if (nws != null && (nws.needsAmount > 0 || nws.wantsAmount > 0))
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                    child: _buildNeedsWantsSavingsCard(nws, isDark),
+                  ),
+                ),
 
               // Breakdown of Wasted Spends by Category Pie
               if (analytics.wastedByApp.isNotEmpty)
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    child: _buildWastedPieCard(analytics.wastedByApp, wastedTotal, isDark),
+                    child: _buildWastedPieCard(analytics.wastedByApp, wastedTotal, txnProvider, isDark),
                   ),
                 ),
+
+              // Recurring Subscriptions, EMIs & AutoPay Commitments
+              if (commitments.isNotEmpty) ...[
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF8B5CF6).withOpacity(isDark ? 0.25 : 0.12),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Icon(Icons.autorenew_rounded, color: Color(0xFF8B5CF6), size: 18),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Recurring Bills, Subscriptions & EMIs',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.3,
+                            color: isDark ? Colors.white : const Color(0xFF0F172A),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: _buildRecurringCommitmentsCard(commitments, txnProvider, isDark),
+                  ),
+                ),
+              ],
 
               // AI Suggestions: "What Expenses Can I Ignore / Cut Down?"
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                   child: Row(
                     children: [
                       Container(
@@ -128,6 +200,43 @@ class AiWasteScreen extends StatelessWidget {
                     ),
                   ),
                 ),
+
+              // Payment Channels Breakdown (UPI vs Credit Card vs Card vs AutoPay)
+              if (paymentModes.isNotEmpty) ...[
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF3B82F6).withOpacity(isDark ? 0.25 : 0.12),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: const Icon(Icons.qr_code_2_rounded, color: Color(0xFF3B82F6), size: 18),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'Spending by Payment Mode (UPI, Card, etc.)',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.3,
+                            color: isDark ? Colors.white : const Color(0xFF0F172A),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: _buildPaymentModesCard(paymentModes, txnProvider, isDark),
+                  ),
+                ),
+              ],
 
               // App-Wise Spending Leaderboard
               if (topApps.isNotEmpty) ...[
@@ -207,6 +316,368 @@ class AiWasteScreen extends StatelessWidget {
             ],
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildTimeRangePill(
+    String label,
+    DateRangeType range,
+    TransactionProvider txnProvider,
+    bool isDark,
+  ) {
+    final isSelected = txnProvider.dateRangeType == range;
+    return GestureDetector(
+      onTap: () => txnProvider.setDateRange(range),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? AppTheme.primaryColor
+              : (isDark ? const Color(0xFF1E293B) : Colors.white),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isSelected
+                ? AppTheme.primaryColor
+                : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+            color: isSelected
+                ? Colors.white
+                : (isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B)),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNeedsWantsSavingsCard(NeedsWantsSavingsBreakdown nws, bool isDark) {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.pie_chart_rounded, size: 18, color: AppTheme.primaryColor),
+                  const SizedBox(width: 8),
+                  Text(
+                    '50 / 30 / 20 Rule Health',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: isDark ? Colors.white : const Color(0xFF0F172A),
+                    ),
+                  ),
+                ],
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: AppTheme.primaryColor.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Text(
+                  'Needs • Wants • Savings',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.primaryColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _buildRuleBar(
+            label: 'Essentials & Needs (Target ≤50%)',
+            amount: nws.needsAmount,
+            pct: nws.needsPercent,
+            color: const Color(0xFF3B82F6),
+            isDark: isDark,
+          ),
+          const SizedBox(height: 10),
+          _buildRuleBar(
+            label: 'Discretionary Wants (Target ≤30%)',
+            amount: nws.wantsAmount,
+            pct: nws.wantsPercent,
+            color: const Color(0xFFF59E0B),
+            isDark: isDark,
+          ),
+          const SizedBox(height: 10),
+          _buildRuleBar(
+            label: 'Investments & Net Savings (Target ≥20%)',
+            amount: nws.savingsAmount,
+            pct: nws.savingsPercent,
+            color: const Color(0xFF10B981),
+            isDark: isDark,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRuleBar({
+    required String label,
+    required double amount,
+    required double pct,
+    required Color color,
+    required bool isDark,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF475569),
+              ),
+            ),
+            Text(
+              '${pct.toStringAsFixed(0)}% • ${CurrencyFormatter.format(amount)}',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+                color: isDark ? Colors.white : const Color(0xFF0F172A),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 5),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(5),
+          child: LinearProgressIndicator(
+            value: (pct / 100).clamp(0.0, 1.0),
+            minHeight: 7,
+            backgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+            valueColor: AlwaysStoppedAnimation<Color>(color),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRecurringCommitmentsCard(
+    List<RecurringCommitment> commitments,
+    TransactionProvider txnProvider,
+    bool isDark,
+  ) {
+    final totalMonthly = commitments.fold<double>(0.0, (s, c) => s + c.averageAmount);
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            margin: const EdgeInsets.only(bottom: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF8B5CF6).withOpacity(isDark ? 0.18 : 0.08),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Estimated Monthly Fixed Commitment',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF8B5CF6),
+                  ),
+                ),
+                Text(
+                  '${CurrencyFormatter.format(totalMonthly)}/mo',
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w900,
+                    color: Color(0xFF8B5CF6),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          ...commitments.take(12).map((c) {
+            return InkWell(
+              onTap: () {
+                txnProvider.drillDownByPayee(c.merchantName);
+                onNavigateTab?.call(2);
+              },
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF8B5CF6).withOpacity(isDark ? 0.2 : 0.1),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(Icons.event_repeat_rounded, color: Color(0xFF8B5CF6), size: 18),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            c.merchantName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: isDark ? Colors.white : const Color(0xFF0F172A),
+                            ),
+                          ),
+                          Text(
+                            '${c.frequencyLabel} • ${c.occurrences} charges (${c.category})',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          '~${CurrencyFormatter.format(c.averageAmount)}',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                            color: isDark ? Colors.white : const Color(0xFF0F172A),
+                          ),
+                        ),
+                        Text(
+                          'Total: ${CurrencyFormatter.format(c.totalSpent)}',
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPaymentModesCard(
+    Map<String, double> paymentModes,
+    TransactionProvider txnProvider,
+    bool isDark,
+  ) {
+    final total = paymentModes.values.fold<double>(0.0, (s, v) => s + v);
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: Column(
+        children: paymentModes.entries.map((entry) {
+          final mode = entry.key;
+          final amt = entry.value;
+          final pct = total > 0 ? (amt / total) * 100 : 0.0;
+
+          return InkWell(
+            onTap: () {
+              txnProvider.drillDownByPaymentMode(mode);
+              onNavigateTab?.call(2);
+            },
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF3B82F6).withOpacity(isDark ? 0.2 : 0.1),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: const Icon(Icons.payments_outlined, color: Color(0xFF3B82F6), size: 18),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          mode,
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: isDark ? Colors.white : const Color(0xFF0F172A),
+                          ),
+                        ),
+                        Text(
+                          '${pct.toStringAsFixed(1)}% of total expenses',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Text(
+                    CurrencyFormatter.format(amt),
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w800,
+                      color: isDark ? Colors.white : const Color(0xFF0F172A),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Icon(Icons.chevron_right_rounded, size: 16, color: isDark ? const Color(0xFF64748B) : Colors.grey[400]),
+                ],
+              ),
+            ),
+          );
+        }).toList(),
       ),
     );
   }
@@ -291,7 +762,7 @@ class AiWasteScreen extends StatelessWidget {
           const SizedBox(height: 16),
           ElevatedButton.icon(
             onPressed: () {
-              txnProvider.setOnlyWastedFilter(true);
+              txnProvider.drillDownByWaste();
               onNavigateTab?.call(2); // Jump to Activity
             },
             style: ElevatedButton.styleFrom(
@@ -312,7 +783,12 @@ class AiWasteScreen extends StatelessWidget {
     );
   }
 
-  Widget _buildWastedPieCard(Map<String, double> wastedByApp, double totalWaste, bool isDark) {
+  Widget _buildWastedPieCard(
+    Map<String, double> wastedByApp,
+    double totalWaste,
+    TransactionProvider txnProvider,
+    bool isDark,
+  ) {
     if (wastedByApp.isEmpty || totalWaste <= 0) return const SizedBox.shrink();
 
     final sorted = wastedByApp.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
@@ -380,33 +856,40 @@ class AiWasteScreen extends StatelessWidget {
                     final color = colors[e.key % colors.length];
                     final item = e.value;
                     final pct = (item.value / totalWaste) * 100;
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 3),
-                      child: Row(
-                        children: [
-                          Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              item.key,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: isDark ? Colors.white : const Color(0xFF1E293B),
+                    return InkWell(
+                      onTap: () {
+                        txnProvider.drillDownByApp(item.key);
+                        onNavigateTab?.call(2);
+                      },
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          children: [
+                            Container(width: 8, height: 8, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                item.key,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: isDark ? Colors.white : const Color(0xFF1E293B),
+                                ),
                               ),
                             ),
-                          ),
-                          Text(
-                            '${pct.toStringAsFixed(0)}% • ${CurrencyFormatter.format(item.value)}',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w700,
-                              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                            Text(
+                              '${pct.toStringAsFixed(0)}% • ${CurrencyFormatter.format(item.value)}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                                color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     );
                   }).toList(),
@@ -428,59 +911,70 @@ class AiWasteScreen extends StatelessWidget {
     if (item.severity == 'medium') badgeColor = const Color(0xFFF59E0B);
     if (item.severity == 'low') badgeColor = const Color(0xFF3B82F6);
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
-          width: 1,
+    return InkWell(
+      onTap: () {
+        if (item.category.isNotEmpty && item.category != 'Other') {
+          txnProvider.drillDownByCategory(item.category);
+        } else {
+          txnProvider.drillDownByWaste();
+        }
+        onNavigateTab?.call(2);
+      },
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF1E293B) : Colors.white,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+            width: 1,
+          ),
         ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(
-                  item.title,
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w700,
-                    color: isDark ? Colors.white : const Color(0xFF0F172A),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Text(
+                    item.title,
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                      color: isDark ? Colors.white : const Color(0xFF0F172A),
+                    ),
                   ),
                 ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: badgeColor.withOpacity(isDark ? 0.25 : 0.12),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  'Save ~${CurrencyFormatter.format(item.potentialSavings)}',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: badgeColor,
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: badgeColor.withOpacity(isDark ? 0.25 : 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'Save ~${CurrencyFormatter.format(item.potentialSavings)}',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: badgeColor,
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Text(
-            item.description,
-            style: TextStyle(
-              fontSize: 12.5,
-              height: 1.4,
-              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+              ],
             ),
-          ),
-        ],
+            const SizedBox(height: 6),
+            Text(
+              item.description,
+              style: TextStyle(
+                fontSize: 12.5,
+                height: 1.4,
+                color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -503,7 +997,7 @@ class AiWasteScreen extends StatelessWidget {
         children: topApps.map((app) {
           return InkWell(
             onTap: () {
-              txnProvider.setAppFilter(app.appName);
+              txnProvider.drillDownByApp(app.appName);
               onNavigateTab?.call(2); // Jump to Activity
             },
             borderRadius: BorderRadius.circular(12),
@@ -593,7 +1087,7 @@ class AiWasteScreen extends StatelessWidget {
 
           return InkWell(
             onTap: () {
-              txnProvider.setBankFilter(bank);
+              txnProvider.drillDownByBank(bank);
               onNavigateTab?.call(2); // Jump to Activity
             },
             borderRadius: BorderRadius.circular(12),

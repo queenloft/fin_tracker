@@ -14,8 +14,9 @@ class AnalyticsProvider with ChangeNotifier {
   double _balance = 0.0;
   double _uselessSpends = 0.0;
   double _uselessSpendPercentage = 0.0;
-  
+
   Map<String, double> _categoryBreakdown = {};
+  Map<String, double> _paymentModeBreakdown = {};
   TransactionModel? _biggestExpense;
   String? _topCategory;
   List<String> _insights = [];
@@ -24,6 +25,8 @@ class AnalyticsProvider with ChangeNotifier {
   Map<String, double> _wastedByApp = {};
   Map<String, Map<String, double>> _bankBreakdown = {};
   List<AiExpenseSuggestion> _smartSuggestions = [];
+  List<RecurringCommitment> _recurringCommitments = [];
+  NeedsWantsSavingsBreakdown _needsWantsSavings = const NeedsWantsSavingsBreakdown();
 
   // Getters
   double get totalIncome => _totalIncome;
@@ -32,6 +35,7 @@ class AnalyticsProvider with ChangeNotifier {
   double get uselessSpends => _uselessSpends;
   double get uselessSpendPercentage => _uselessSpendPercentage;
   Map<String, double> get categoryBreakdown => _categoryBreakdown;
+  Map<String, double> get paymentModeBreakdown => _paymentModeBreakdown;
   TransactionModel? get biggestExpense => _biggestExpense;
   String? get topCategory => _topCategory;
   List<String> get insights => _insights;
@@ -40,6 +44,8 @@ class AnalyticsProvider with ChangeNotifier {
   Map<String, double> get wastedByApp => _wastedByApp;
   Map<String, Map<String, double>> get bankBreakdown => _bankBreakdown;
   List<AiExpenseSuggestion> get smartSuggestions => _smartSuggestions;
+  List<RecurringCommitment> get recurringCommitments => _recurringCommitments;
+  NeedsWantsSavingsBreakdown get needsWantsSavings => _needsWantsSavings;
 
   // Update analytics with current transactions
   void updateAnalytics(List<TransactionModel> transactions) {
@@ -68,12 +74,18 @@ class AnalyticsProvider with ChangeNotifier {
     _uselessSpends = _analyticsService.getUselessSpends(_currentTransactions);
     _uselessSpendPercentage = _analyticsService.getUselessSpendPercentage(_currentTransactions);
     _categoryBreakdown = _analyticsService.getCategoryBreakdown(_currentTransactions);
+    _paymentModeBreakdown = _analyticsService.getPaymentModeBreakdown(_currentTransactions);
     _biggestExpense = _analyticsService.getBiggestExpense(_currentTransactions);
     _topCategory = _analyticsService.getTopSpendingCategory(_currentTransactions);
     _topApps = _analyticsService.getTopAppSpends(_currentTransactions);
     _wastedByApp = _analyticsService.getWastedMoneyByApp(_currentTransactions);
     _bankBreakdown = _analyticsService.getBankBreakdown(_currentTransactions);
     _smartSuggestions = _analyticsService.getSmartSavingsSuggestions(_currentTransactions);
+    _recurringCommitments = _analyticsService.getRecurringCommitments(
+      _currentTransactions,
+      historicalTransactions: _trendTransactions.isNotEmpty ? _trendTransactions : _currentTransactions,
+    );
+    _needsWantsSavings = _analyticsService.getNeedsWantsSavings(_currentTransactions);
   }
 
   // Generate insights
@@ -91,6 +103,10 @@ class AnalyticsProvider with ChangeNotifier {
     _trendTransactions = allTransactions;
     final monthsToLoad = months ?? getMonthsForRange(_selectedTimeRange, allTransactions);
     _monthlyTrend = _analyticsService.getSpendingTrend(allTransactions, monthsToLoad);
+    _recurringCommitments = _analyticsService.getRecurringCommitments(
+      _currentTransactions.isNotEmpty ? _currentTransactions : allTransactions,
+      historicalTransactions: allTransactions,
+    );
     notifyListeners();
   }
 
@@ -101,14 +117,14 @@ class AnalyticsProvider with ChangeNotifier {
   void setTimeRange(TimeRange range) {
     _selectedTimeRange = range;
     final months = getMonthsForRange(range, _trendTransactions);
-    
+
     // Update monthly trend
     _monthlyTrend = _analyticsService.getSpendingTrend(_trendTransactions, months);
-    
+
     // Filter transactions based on selected time range
     final now = DateTime.now();
     DateTime startDate;
-    
+
     switch (range) {
       case TimeRange.oneMonth:
         startDate = DateTime(now.year, now.month - 1, now.day);
@@ -126,12 +142,13 @@ class AnalyticsProvider with ChangeNotifier {
         startDate = DateTime(2000, 1, 1);
         break;
     }
-    
+
     final filteredTransactions = _trendTransactions.where((t) {
       return t.dateTime.isAfter(startDate) && t.dateTime.isBefore(now);
     }).toList();
-    
+
     _categoryBreakdown = _analyticsService.getCategoryBreakdown(filteredTransactions);
+    _paymentModeBreakdown = _analyticsService.getPaymentModeBreakdown(filteredTransactions);
     _totalIncome = _analyticsService.getTotalIncome(filteredTransactions);
     _totalExpense = _analyticsService.getTotalExpense(filteredTransactions);
     _balance = _analyticsService.getBalance(filteredTransactions);
@@ -143,7 +160,12 @@ class AnalyticsProvider with ChangeNotifier {
     _wastedByApp = _analyticsService.getWastedMoneyByApp(filteredTransactions);
     _bankBreakdown = _analyticsService.getBankBreakdown(filteredTransactions);
     _smartSuggestions = _analyticsService.getSmartSavingsSuggestions(filteredTransactions);
-    
+    _recurringCommitments = _analyticsService.getRecurringCommitments(
+      filteredTransactions,
+      historicalTransactions: _trendTransactions,
+    );
+    _needsWantsSavings = _analyticsService.getNeedsWantsSavings(filteredTransactions);
+
     notifyListeners();
   }
 
@@ -159,10 +181,10 @@ class AnalyticsProvider with ChangeNotifier {
         return 12;
       case TimeRange.all:
         if (allTransactions.isEmpty) return 6;
-        final oldest = allTransactions.reduce((a, b) => 
+        final oldest = allTransactions.reduce((a, b) =>
             a.dateTime.isBefore(b.dateTime) ? a : b);
         final now = DateTime.now();
-        final difference = (now.year - oldest.dateTime.year) * 12 + 
+        final difference = (now.year - oldest.dateTime.year) * 12 +
             now.month - oldest.dateTime.month + 1;
         return difference > 0 ? difference : 1;
     }

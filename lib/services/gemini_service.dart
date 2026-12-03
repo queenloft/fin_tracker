@@ -1,4 +1,4 @@
-﻿import 'dart:convert';
+import 'dart:convert';
 import 'package:google_generative_ai/google_generative_ai.dart';
 import '../core/constants/app_constants.dart';
 
@@ -35,6 +35,89 @@ class GeminiService {
   }
 
   String? get currentWorkingModel => _workingModel;
+
+  // Parse a batch of SMS messages in one single AI API call
+  Future<List<Map<String, dynamic>?>> parseSmsBatch(List<String> smsBodies) async {
+    final apiKey = activeApiKey;
+    if (apiKey.isEmpty || smsBodies.isEmpty) {
+      return List.filled(smsBodies.length, null);
+    }
+
+    final buffer = StringBuffer();
+    for (int i = 0; i < smsBodies.length; i++) {
+      buffer.writeln('--- SMS #$i ---');
+      buffer.writeln(smsBodies[i]);
+    }
+
+    final prompt = '''
+You are an expert financial AI assistant for an Indian expense tracker app.
+Analyze each of the following ${smsBodies.length} bank or financial SMS messages:
+
+${buffer.toString()}
+
+For EACH message #i:
+Determine if it is an actual financial debit (expense/payment) or credit (income/deposit/refund/salary) transaction.
+If it is an OTP, promotional deal, reward points notice, or non-transaction alert, set "isTransaction": false.
+
+If it IS a valid transaction, accurately extract:
+- "index": (integer) matching the SMS #
+- "isTransaction": true
+- "amount": (number) exact amount debited or credited. NEVER use account balance ("Avl Bal", "Bal") as amount.
+- "type": "debit" (for spent, paid, debited, withdrawn, sent to) OR "credit" (for received, credited, salary, deposited, refund, cashback).
+- "category": Pick best category from ONLY:
+  ["Food Delivery", "Groceries", "Transport", "Online Shopping", "Bills & Utilities", "EMI", "Rent", "Salary", "Entertainment", "Subscriptions", "Health & Medical", "Education", "Investment", "Refund", "Other"]
+- "merchant": Clean merchant or payee/payer name (e.g. Swiggy, Zomato, Uber, Amazon, Ramesh, etc.)
+- "paymentMode": "UPI", "Debit Card", "Credit Card", "NetBanking", "ATM", or "Unknown"
+
+Return strictly a valid JSON array of objects with NO markdown formatting:
+[
+  {"index": 0, "isTransaction": true, "amount": 250.0, "type": "debit", "category": "Food Delivery", "merchant": "Swiggy", "paymentMode": "UPI"},
+  {"index": 1, "isTransaction": false}
+]
+''';
+
+    final modelsToTry = _workingModel != null
+        ? [_workingModel!, ...candidateModels.where((m) => m != _workingModel)]
+        : candidateModels;
+
+    for (final modelName in modelsToTry) {
+      try {
+        final model = GenerativeModel(
+          model: modelName,
+          apiKey: apiKey,
+        );
+
+        final response = await model.generateContent([Content.text(prompt)]);
+        final responseText = response.text;
+        if (responseText == null || responseText.isEmpty) continue;
+
+        String jsonString = responseText
+            .replaceAll('```json', '')
+            .replaceAll('```', '')
+            .trim();
+
+        if (jsonString.startsWith('[') && jsonString.endsWith(']')) {
+          final decoded = jsonDecode(jsonString) as List<dynamic>;
+          final results = List<Map<String, dynamic>?>.filled(smsBodies.length, null);
+
+          for (final item in decoded) {
+            if (item is Map<String, dynamic>) {
+              final idx = item['index'] as int?;
+              if (idx != null && idx >= 0 && idx < smsBodies.length) {
+                results[idx] = item;
+              }
+            }
+          }
+          _workingModel = modelName;
+          return results;
+        }
+      } catch (e) {
+        print('Gemini batch parsing failed on $modelName: $e');
+      }
+    }
+
+    return List.filled(smsBodies.length, null);
+  }
 
   // Parse SMS using Gemini AI
   Future<Map<String, dynamic>?> parseSms(String smsBody) async {

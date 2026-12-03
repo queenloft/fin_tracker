@@ -3,7 +3,9 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:another_telephony/telephony.dart';
 import '../core/constants/sms_patterns.dart';
 import 'gemini_service.dart';
+import 'email_sync_service.dart';
 import '../data/models/otp_model.dart';
+import '../data/models/smart_sms_model.dart';
 
 class SmsService {
   final Telephony telephony = Telephony.instance;
@@ -19,8 +21,10 @@ class SmsService {
   final List<Map<String, String>> _filteredOutSamples = [];
   final List<String> _debugLogs = [];
   final List<OtpModel> _cachedOtps = [];
+  final List<SmartSmsModel> _cachedSmartSms = [];
 
   List<OtpModel> get cachedOtps => List.unmodifiable(_cachedOtps);
+  List<SmartSmsModel> get cachedSmartSms => List.unmodifiable(_cachedSmartSms);
 
   // Debug getters
   int get totalSmsRead => _totalSmsRead;
@@ -40,11 +44,18 @@ class SmsService {
     _finalBankSms = 0;
     _filteredOutSamples.clear();
     _debugLogs.clear();
+    _cachedOtps.clear();
+    _cachedSmartSms.clear();
   }
   
   void _addDebugLog(String message) {
     _debugLogs.add('[${DateTime.now().toIso8601String()}] $message');
     print('SMS_DEBUG: $message');
+  }
+
+  // Parse batch of SMS using AI
+  Future<List<Map<String, dynamic>?>> parseSmsBatchWithAi(List<String> bodies) async {
+    return await _geminiService.parseSmsBatch(bodies);
   }
 
   // Parse SMS using AI
@@ -64,14 +75,14 @@ class SmsService {
     return status.isGranted;
   }
 
-  // Read existing SMS from inbox
+  // Read existing SMS & RCS messages from inbox + MMS/RCS provider
   Future<List<Map<String, dynamic>>> readExistingSMS({
     int? limit,
     DateTime? since,
   }) async {
     try {
       resetDebugStats();
-      _addDebugLog('Starting SMS read...');
+      _addDebugLog('Starting SMS & RCS read...');
       
       final hasPermission = await hasPermissions();
       if (!hasPermission) {
@@ -85,7 +96,6 @@ class SmsService {
       List<SmsMessage> messages = [];
       
       try {
-        // Try reading from Inbox
         _addDebugLog('Attempting to read from INBOX...');
         messages = await telephony.getInboxSms(
           columns: [SmsColumn.ADDRESS, SmsColumn.BODY, SmsColumn.DATE],
@@ -116,23 +126,17 @@ class SmsService {
             sortOrder: [OrderBy(SmsColumn.DATE, sort: Sort.DESC)],
           );
           _addDebugLog('Sent SMS count: ${sentMessages.length}');
-          // Note: We don't use sent messages for transactions, just for diagnostics
         } catch (e) {
           _addDebugLog('ERROR reading Sent SMS: $e');
         }
       }
+
+      // Also read stored RCS / MMS rich messages from content://mms
+      final rcsMessages = await EmailSyncService.readRcsMessages(limit: limit ?? 150);
+      _addDebugLog('RCS/MMS messages read from provider: ${rcsMessages.length}');
       
-      _totalSmsRead = messages.length;
-      _addDebugLog('Total SMS read from device: $_totalSmsRead');
-      
-      if (_totalSmsRead == 0) {
-        _addDebugLog('WARNING: No SMS found on device. Possible causes:');
-        _addDebugLog('  1. Device has no SMS messages in Inbox');
-        _addDebugLog('  2. SMS permission not fully granted (check Settings > Apps > FinTracker > Permissions)');
-        _addDebugLog('  3. Device-specific telephony API issue');
-        _addDebugLog('  4. SMS app restrictions (some Android versions restrict non-default SMS apps)');
-        _addDebugLog('  5. Try granting "Default SMS app" permission temporarily');
-      }
+      _totalSmsRead = messages.length + rcsMessages.length;
+      _addDebugLog('Total SMS+RCS read from device: $_totalSmsRead');
 
       final bankSms = <Map<String, dynamic>>[];
       int dateFiltered = 0;
@@ -140,33 +144,66 @@ class SmsService {
       for (final message in messages) {
         final sender = message.address ?? '';
         final body = message.body ?? '';
+        final msgDate = DateTime.fromMillisecondsSinceEpoch(message.date ?? 0);
         
-        // Log first few messages for debugging
         if (bankSms.isEmpty && _totalSmsRead > 0 && _totalSmsRead <= 3) {
           _addDebugLog('Sample SMS - Sender: $sender, Body: ${body.substring(0, body.length > 50 ? 50 : body.length)}...');
         }
-        
-        // Filter by date if specified
-        if (since != null) {
-          final messageDate = DateTime.fromMillisecondsSinceEpoch(
-            message.date ?? 0,
-          );
-          if (messageDate.isBefore(since)) {
-            dateFiltered++;
-            continue;
+
+        // Check if it's an OTP first
+        if (_isOTP(body)) {
+          _otpFiltered++;
+          final otpModel = extractOtpDetails(sender, body, msgDate);
+          if (otpModel != null && !_cachedOtps.any((o) => o.code == otpModel.code && o.dateTime == otpModel.dateTime)) {
+            _cachedOtps.add(otpModel);
           }
+          continue;
         }
 
-        // Check bank sender first
-        if (!SmsPatterns.isBankSender(sender)) {
+        // Classify Loan Enquiries (unlimited) & Other Useful Categorized SMS (up to 800 messages)
+        final smartSms = SmartSmsModel.classifyMessage(
+          sender: sender,
+          body: body,
+          dateTime: msgDate,
+          source: sender.toLowerCase().contains('rbm.goog') ? 'RCS' : 'SMS',
+        );
+        if (smartSms != null &&
+            (smartSms.isLoanEnquiry || _cachedSmartSms.length < 800) &&
+            !_cachedSmartSms.any((s) =>
+                s.body == smartSms.body &&
+                (s.dateTime.difference(smartSms.dateTime).inMinutes.abs() < 5))) {
+          _cachedSmartSms.add(smartSms);
+        }
+
+        // If we already reached the transaction batch limit, continue scanning older SMS
+        // in memory for Loan Enquiries & Useful SMS without adding more to bankSms.
+        if (limit != null && bankSms.length >= limit) {
+          continue;
+        }
+
+        // Filter by date if specified
+        if (since != null && msgDate.isBefore(since)) {
+          dateFiltered++;
+          continue;
+        }
+
+        // Check bank/RCS sender (passes body so RCS formatted bank alerts with display names pass)
+        if (!SmsPatterns.isBankSender(sender, body)) {
           _bankSenderFiltered++;
           continue;
         }
         
-        // Check if it's a transaction SMS
-        if (!SmsPatterns.isTransactionSMS(body)) {
+        final lowerBody = body.toLowerCase();
+        final isCreditCardBillMsg = (lowerBody.contains('credit card') ||
+                lowerBody.contains('statement')) &&
+            (lowerBody.contains('total amount due') ||
+                lowerBody.contains('total due') ||
+                lowerBody.contains('minimum due') ||
+                lowerBody.contains('due date'));
+
+        // Check if it's a transaction SMS or a Credit Card Bill reminder
+        if (!SmsPatterns.isTransactionSMS(body) && !isCreditCardBillMsg) {
           _transactionFiltered++;
-          // Save sample for debugging (max 10)
           if (_filteredOutSamples.length < 10) {
             _filteredOutSamples.add({
               'sender': sender,
@@ -176,33 +213,46 @@ class SmsService {
           }
           continue;
         }
-        
-        // Check if it's an OTP
-        if (_isOTP(body)) {
-          _otpFiltered++;
-          // Save sample for debugging (max 10)
-          if (_filteredOutSamples.length < 10) {
-            _filteredOutSamples.add({
-              'sender': sender,
-              'body': body.substring(0, body.length > 100 ? 100 : body.length),
-              'reason': 'Detected as OTP',
-            });
-          }
-          continue;
-        }
 
-        // This is a valid bank transaction SMS
+        // Valid bank transaction or credit card bill SMS/RCS
         _finalBankSms++;
         bankSms.add({
           'sender': sender,
           'body': body,
-          'date': DateTime.fromMillisecondsSinceEpoch(message.date ?? 0),
+          'date': msgDate,
+          'source': sender.toLowerCase().contains('rbm.goog') ? 'RCS' : 'SMS',
         });
+      }
 
-        // Limit results if specified
-        if (limit != null && bankSms.length >= limit) {
-          _addDebugLog('Reached limit of $limit messages');
-          break;
+      // Append RCS messages from content://mms
+      for (final rcs in rcsMessages) {
+        final sender = (rcs['sender'] ?? 'RCS').toString();
+        final body = (rcs['body'] ?? '').toString();
+        final date = rcs['date'] as DateTime;
+        if (_isOTP(body)) continue;
+
+        final smartRcs = SmartSmsModel.classifyMessage(
+          sender: sender,
+          body: body,
+          dateTime: date,
+          source: 'RCS',
+        );
+        if (smartRcs != null &&
+            !_cachedSmartSms.any((s) => s.body == smartRcs.body)) {
+          _cachedSmartSms.add(smartRcs);
+        }
+
+        if (since != null && date.isBefore(since)) continue;
+        if (SmsPatterns.isTransactionSMS(body) ||
+            body.toLowerCase().contains('total amount due') ||
+            body.toLowerCase().contains('credit card')) {
+          _finalBankSms++;
+          bankSms.add({
+            'sender': sender,
+            'body': body,
+            'date': date,
+            'source': 'RCS',
+          });
         }
       }
       
@@ -211,7 +261,8 @@ class SmsService {
       _addDebugLog('  - Non-bank sender: $_bankSenderFiltered');
       _addDebugLog('  - No transaction keywords: $_transactionFiltered');
       _addDebugLog('  - OTP filtered: $_otpFiltered');
-      _addDebugLog('  - Final bank SMS: $_finalBankSms');
+      _addDebugLog('  - Final bank SMS/RCS: $_finalBankSms');
+      _addDebugLog('  - Smart Categorized SMS & Loan Enquiries: ${_cachedSmartSms.length}');
 
       return bankSms;
     } catch (e) {
@@ -230,9 +281,34 @@ class SmsService {
         final body = message.body ?? '';
         final date = DateTime.fromMillisecondsSinceEpoch(message.date ?? 0);
 
-        // Only emit bank/transaction SMS
-        if (_isBankSMS(sender, body)) {
+        if (_isOTP(body)) {
+          final otpModel = extractOtpDetails(sender, body, date);
+          if (otpModel != null) {
+            _smsStreamController?.add({
+              'isOtp': true,
+              'otp': otpModel,
+              'sender': sender,
+              'body': body,
+              'date': date,
+            });
+          }
+          return;
+        }
+
+        final smartSms = SmartSmsModel.classifyMessage(
+          sender: sender,
+          body: body,
+          dateTime: date,
+          source: sender.toLowerCase().contains('rbm.goog') ? 'RCS' : 'SMS',
+        );
+        if (smartSms != null) {
+          _cachedSmartSms.insert(0, smartSms);
+        }
+
+        if (_isBankSMS(sender, body) || smartSms != null) {
           _smsStreamController?.add({
+            'isOtp': false,
+            'smartSms': smartSms,
             'sender': sender,
             'body': body,
             'date': date,
@@ -255,7 +331,6 @@ class SmsService {
   OtpModel? extractOtpDetails(String sender, String body, DateTime date) {
     final lower = body.toLowerCase();
     
-    // Pattern match 4 to 8 digit OTP
     final patterns = [
       RegExp(r'(?:otp|code|verification code|is|password)[\s:]*([0-9]{4,8})\b', caseSensitive: false),
       RegExp(r'\b([0-9]{4,8})[\s]*(?:is your|as your|for your|otp|code)', caseSensitive: false),
@@ -273,7 +348,6 @@ class SmsService {
 
     if (code == null) return null;
 
-    // Detect service name
     String service = 'Verification';
     if (lower.contains('amazon')) service = 'Amazon';
     else if (lower.contains('swiggy')) service = 'Swiggy';
@@ -307,19 +381,16 @@ class SmsService {
     );
   }
 
-  // Filter bank/transactional SMS
+  // Filter bank/transactional SMS & RCS
   bool _isBankSMS(String sender, String body) {
-    // Check if sender is a bank
-    if (!SmsPatterns.isBankSender(sender)) {
+    if (!SmsPatterns.isBankSender(sender, body)) {
       return false;
     }
 
-    // Check if it's a transaction SMS (not OTP or promotional)
     if (!SmsPatterns.isTransactionSMS(body)) {
       return false;
     }
 
-    // Filter out OTP messages
     if (_isOTP(body)) {
       return false;
     }
@@ -331,7 +402,6 @@ class SmsService {
   bool _isOTP(String body) {
     final lowerBody = body.toLowerCase();
     
-    // Common OTP keywords - need at least one
     const otpKeywords = [
       'otp',
       'one time password',
@@ -347,23 +417,18 @@ class SmsService {
       }
     }
     
-    // If it has explicit OTP keywords, it's definitely an OTP
     if (hasOtpKeyword) {
       return true;
     }
     
-    // Check for 'verify' keyword - but only if message is short and has a single number
     if (lowerBody.contains('verify')) {
       final otpPattern = RegExp(r'\b\d{4,6}\b');
       final matches = otpPattern.allMatches(body);
-      // If there's only one number and it's 4-6 digits, likely an OTP
       if (matches.length == 1 && body.length < 100) {
         return true;
       }
     }
     
-    // Don't filter based on just having a 4-6 digit number
-    // Many transaction SMS have reference numbers
     return false;
   }
 

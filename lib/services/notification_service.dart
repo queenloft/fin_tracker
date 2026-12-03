@@ -1,5 +1,6 @@
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import '../data/models/transaction_model.dart';
+import '../data/models/credit_card_bill_model.dart';
 import '../core/constants/app_constants.dart';
 import '../core/utils/currency_formatter.dart';
 
@@ -52,6 +53,35 @@ class NotificationService {
       title: title,
       body: body,
       payload: transaction.id,
+    );
+  }
+
+  // Show Credit Card Bill Due Reminder Notification
+  Future<void> showCreditCardReminder(CreditCardBillModel bill) async {
+    final days = bill.daysUntilDue;
+    String urgency;
+    if (days < 0) {
+      urgency = 'OVERDUE by ${days.abs()} day${days.abs() == 1 ? '' : 's'}!';
+    } else if (days == 0) {
+      urgency = 'Due TODAY!';
+    } else if (days == 1) {
+      urgency = 'Due Tomorrow!';
+    } else {
+      urgency = 'Due in $days days';
+    }
+
+    final title = '💳 ${bill.bankName} Card (${bill.cardLast4}) $urgency';
+    final minDuePart = bill.minAmountDue != null
+        ? ' (Min Due: ${CurrencyFormatter.format(bill.minAmountDue!)})'
+        : '';
+    final body =
+        'Total Due: ${CurrencyFormatter.format(bill.totalAmountDue)}$minDuePart • Source: ${bill.source}';
+
+    await _showNotification(
+      id: bill.id.hashCode.abs() % 100000 + 2000,
+      title: title,
+      body: body,
+      payload: bill.id,
     );
   }
 
@@ -120,13 +150,22 @@ class NotificationService {
     );
   }
 
+  // Show Waste Prevention Nudge Alert
+  Future<void> showWastePreventionNudge({
+    required String title,
+    required String message,
+  }) async {
+    await _showNotification(
+      id: 1005,
+      title: title,
+      body: message,
+    );
+  }
+
   // Handle notification tap
   void _onNotificationTapped(NotificationResponse response) {
-    // TODO: Navigate to specific transaction or screen
-    // This will be implemented when we add navigation
     final payload = response.payload;
     if (payload != null) {
-      // Navigate to transaction details
       print('Notification tapped with payload: $payload');
     }
   }

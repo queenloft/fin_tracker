@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Gemini / Google Assistant App Action: Open Voice AI Assistant -->
+    <capability android:name="actions.intent.OPEN_APP_FEATURE">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.vipinfotech.goldscheme"
+            android:targetClass="com.vipinfotech.goldscheme.MainActivity">
+            <parameter
+                android:name="feature"
+                android:key="feature" />
+            <extra
+                android:key="gemini_action"
+                android:value="voice_assistant" />
+        </intent>
+    </capability>
+
+    <!-- Gemini / Google Assistant App Action: Create Cash Spend / Expense -->
+    <capability android:name="actions.intent.CREATE_MONEY_TRANSFER">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.vipinfotech.goldscheme"
+            android:targetClass="com.vipinfotech.goldscheme.MainActivity">
+            <parameter
+                android:name="moneyTransfer.amount"
+                android:key="amount" />
+            <parameter
+                android:name="moneyTransfer.recipient.name"
+                android:key="note" />
+            <extra
+                android:key="gemini_action"
+                android:value="add_spend" />
+        </intent>
+    </capability>
+
+    <!-- Static App Launcher Shortcut: Voice Assistant -->
+    <shortcut
+        android:shortcutId="expensify_voice_ai"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_voice_short"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.vipinfotech.goldscheme"
+            android:targetClass="com.vipinfotech.goldscheme.MainActivity">
+            <extra
+                android:key="gemini_action"
+                android:value="voice_assistant" />
+        </intent>
+        <categories android:name="android.intent.category.DEFAULT" />
+    </shortcut>
+
+    <!-- Static App Launcher Shortcut: Add Cash Spend -->
+    <shortcut
+        android:shortcutId="expensify_add_spend"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_cash_short"
+        android:shortcutLongLabel="@string/shortcut_cash_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.vipinfotech.goldscheme"
+            android:targetClass="com.vipinfotech.goldscheme.MainActivity">
+            <extra
+                android:key="gemini_action"
+                android:value="add_cash" />
+        </intent>
+        <categories android:name="android.intent.category.DEFAULT" />
+    </shortcut>
+
+</shortcuts>

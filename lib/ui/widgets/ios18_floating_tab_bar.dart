@@ -58,7 +58,7 @@ class Ios18FloatingTabBar extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
               decoration: BoxDecoration(
                 color: isDark
-                    ? const Color(0xFF1E293B).withOpacity(0.85)
+                    ? const Color(0xFF131B2E).withOpacity(0.85)
                     : Colors.white.withOpacity(0.85),
                 borderRadius: BorderRadius.circular(32),
                 border: Border.all(

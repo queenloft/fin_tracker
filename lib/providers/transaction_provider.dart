@@ -1,10 +1,19 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../data/models/bank_account_balance.dart';
 import '../data/models/transaction_model.dart';
 import '../data/models/otp_model.dart';
+import '../data/models/credit_card_bill_model.dart';
+import '../data/models/smart_sms_model.dart';
 import '../data/repositories/transaction_repository.dart';
 import '../services/sms_service.dart';
 import '../services/parser_service.dart';
+import '../services/analytics_service.dart';
+import '../services/categorization_service.dart';
 import '../services/notification_service.dart';
+import '../services/email_sync_service.dart';
+import '../core/constants/app_constants.dart';
 import '../core/utils/date_utils.dart' as app_date_utils;
 
 enum DateRangeType { today, week, month, sixMonths, year, all, custom }
@@ -24,6 +33,63 @@ class PayeeSummary {
 }
 
 class TransactionProvider with ChangeNotifier {
+  static const String _prefCreditCardBills = 'credit_card_bills_v1';
+  static const String _prefSmartSmsCache = 'smart_sms_cache_v1';
+
+  // Multi-bank real-time account balances
+  final Map<String, BankAccountBalance> _bankBalances = {};
+  Map<String, BankAccountBalance> get bankBalances => Map.unmodifiable(_bankBalances);
+
+  void _updateBankBalancesFromTransactions() {
+    _bankBalances.clear();
+
+    // 1. First, scan for explicit balance declarations in SMS
+    for (final t in _allTransactions) {
+      final bal = ParserService.extractAvailableBalance(t.rawSms);
+      if (bal != null && bal > 0) {
+        final bank = t.bankName.isNotEmpty && t.bankName != 'Unknown' ? t.bankName : 'Bank';
+        final last4 = ParserService.extractAccountLast4(t.rawSms);
+        final key = last4 != null ? '$bank (..$last4)' : bank;
+
+        if (!_bankBalances.containsKey(key) || t.dateTime.isAfter(_bankBalances[key]!.lastUpdated)) {
+          _bankBalances[key] = BankAccountBalance(
+            bankName: key,
+            balance: bal,
+            lastUpdated: t.dateTime,
+            accountLast4: last4,
+          );
+        }
+      }
+    }
+
+    // 2. Self Transfer auto-tagging: pair matching debit and credit within 15 minutes
+    final debits = _allTransactions.where((t) => !t.isCredit).toList();
+    final credits = _allTransactions.where((t) => t.isCredit).toList();
+
+    for (final d in debits) {
+      for (final c in credits) {
+        if (d.id != c.id &&
+            (d.amount - c.amount).abs() < 0.01 &&
+            d.category != 'Self Transfer' &&
+            c.category != 'Self Transfer' &&
+            d.bankName != c.bankName) {
+          final diff = d.dateTime.difference(c.dateTime).inMinutes.abs();
+          if (diff <= 15) {
+            final dIdx = _allTransactions.indexWhere((tx) => tx.id == d.id);
+            final cIdx = _allTransactions.indexWhere((tx) => tx.id == c.id);
+            if (dIdx != -1) _allTransactions[dIdx] = d.copyWith(category: 'Self Transfer');
+            if (cIdx != -1) _allTransactions[cIdx] = c.copyWith(category: 'Self Transfer');
+          }
+        }
+      }
+    }
+  }
+
+  double? _latestDetectedBankBalance;
+  String? _latestDetectedBank;
+  double? get latestDetectedBankBalance => _latestDetectedBankBalance;
+  String? get latestDetectedBank => _latestDetectedBank;
+
   final TransactionRepository _repository = TransactionRepository();
   final SmsService _smsService = SmsService();
   final ParserService _parserService = ParserService();
@@ -32,18 +98,30 @@ class TransactionProvider with ChangeNotifier {
   List<TransactionModel> _allTransactions = [];
   List<TransactionModel> _filteredTransactions = [];
   List<OtpModel> _allOtps = [];
+  List<CreditCardBillModel> _creditCardBills = [];
+  List<SmartSmsModel> _allSmartSms = [];
   bool _isLoading = false;
-  bool _isSyncing = false; // separate flag for SMS sync
+  bool _isSyncing = false;
+  bool _isEmailSyncing = false;
+  int _syncProcessedCount = 0;
+  int _syncTotalCount = 0;
+  int _lastEmailImportedCount = 0;
+  int get syncProcessedCount => _syncProcessedCount;
+  int get syncTotalCount => _syncTotalCount;
+  bool get isEmailSyncing => _isEmailSyncing;
+  int get lastEmailImportedCount => _lastEmailImportedCount;
+
   String? _error;
 
   // Filters
-  DateRangeType _dateRangeType = DateRangeType.all;
+  DateRangeType _dateRangeType = DateRangeType.today;
   DateTime? _customStartDate;
   DateTime? _customEndDate;
   String? _selectedCategory;
   String? _selectedBank;
   String? _selectedApp;
   String? _selectedPayee;
+  String? _selectedPaymentMode;
   int? _selectedYear;
   bool? _selectedType; // null = all, true = credit, false = debit
   bool _onlyWastedSpends = false;
@@ -56,6 +134,61 @@ class TransactionProvider with ChangeNotifier {
   List<TransactionModel> get allTransactions => _allTransactions;
   List<TransactionModel> get filteredTransactions => _filteredTransactions;
   List<OtpModel> get allOtps => _allOtps;
+  List<CreditCardBillModel> get creditCardBills => List.unmodifiable(_creditCardBills);
+  List<CreditCardBillModel> get upcomingCreditCardBills =>
+      _creditCardBills.where((b) => !b.isPaid).toList()
+        ..sort((a, b) => a.dueDate.compareTo(b.dueDate));
+
+  List<SmartSmsModel> get allSmartSms => List.unmodifiable(_allSmartSms);
+
+  /// Smart Categorized SMS filtered by the currently selected time filter on Home Screen
+  List<SmartSmsModel> get filteredSmartSms {
+    final range = getCurrentDateRange();
+    final start = range['start'];
+    final end = range['end'];
+    var list = List<SmartSmsModel>.from(_allSmartSms);
+    if (start != null && end != null) {
+      list = list.where((s) => app_date_utils.DateUtils.isDateInRange(s.dateTime, start, end)).toList();
+    }
+    if (_selectedYear != null) {
+      list = list.where((s) => s.dateTime.year == _selectedYear).toList();
+    }
+    list.sort((a, b) => b.dateTime.compareTo(a.dateTime));
+    return list;
+  }
+
+  /// All Loan Enquiries across all history (sorted newest first)
+  List<SmartSmsModel> get allLoanEnquiries {
+    final list = _allSmartSms.where((s) => s.isLoanEnquiry).toList();
+    list.sort((a, b) => b.dateTime.compareTo(a.dateTime));
+    return list;
+  }
+
+  /// Loan Enquiries filtered by the time selected on the Home Screen
+  List<SmartSmsModel> get loanEnquiriesForSelectedTime {
+    final list = filteredSmartSms.where((s) => s.isLoanEnquiry).toList();
+    list.sort((a, b) => b.dateTime.compareTo(a.dateTime));
+    return list;
+  }
+
+  /// Grouped Useful Categorized SMS for the currently selected time range
+  Map<String, List<SmartSmsModel>> get smartSmsByCategoryForSelectedTime {
+    final map = <String, List<SmartSmsModel>>{};
+    for (final item in filteredSmartSms) {
+      map.putIfAbsent(item.category, () => []).add(item);
+    }
+    return map;
+  }
+
+  /// Grouped Useful Categorized SMS across all history
+  Map<String, List<SmartSmsModel>> get allSmartSmsByCategory {
+    final map = <String, List<SmartSmsModel>>{};
+    for (final item in _allSmartSms) {
+      map.putIfAbsent(item.category, () => []).add(item);
+    }
+    return map;
+  }
+
   bool get isLoading => _isLoading;
   bool get isSyncing => _isSyncing;
   String? get error => _error;
@@ -64,12 +197,37 @@ class TransactionProvider with ChangeNotifier {
   String? get selectedBank => _selectedBank;
   String? get selectedApp => _selectedApp;
   String? get selectedPayee => _selectedPayee;
+  String? get selectedPaymentMode => _selectedPaymentMode;
   int? get selectedYear => _selectedYear;
   bool? get selectedType => _selectedType;
   bool get onlyWastedSpends => _onlyWastedSpends;
 
   String? get selectedOtpService => _selectedOtpService;
   String? get selectedOtpSender => _selectedOtpSender;
+
+  // Current month spending metrics for Budget & Safe-to-Spend tracker
+  double get currentMonthExpense {
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month, 1);
+    return _allTransactions
+        .where((t) => !t.isCredit && t.category != 'Self Transfer' && !t.dateTime.isBefore(start))
+        .fold<double>(0.0, (sum, t) => sum + t.amount);
+  }
+
+  double get currentMonthIncome {
+    final now = DateTime.now();
+    final start = DateTime(now.year, now.month, 1);
+    return _allTransactions
+        .where((t) => t.isCredit && t.category != 'Self Transfer' && !t.dateTime.isBefore(start))
+        .fold<double>(0.0, (sum, t) => sum + t.amount);
+  }
+
+  double get todayExpense {
+    final start = app_date_utils.DateUtils.startOfToday;
+    return _allTransactions
+        .where((t) => !t.isCredit && t.category != 'Self Transfer' && !t.dateTime.isBefore(start))
+        .fold<double>(0.0, (sum, t) => sum + t.amount);
+  }
 
   // Filtered OTPs
   List<OtpModel> get filteredOtps {
@@ -103,13 +261,13 @@ class TransactionProvider with ChangeNotifier {
 
   double get filteredExpenseSum {
     return _filteredTransactions
-        .where((t) => !t.isCredit)
+        .where((t) => !t.isCredit && t.category != 'Self Transfer')
         .fold<double>(0.0, (sum, t) => sum + t.amount);
   }
 
   double get filteredIncomeSum {
     return _filteredTransactions
-        .where((t) => t.isCredit)
+        .where((t) => t.isCredit && t.category != 'Self Transfer')
         .fold<double>(0.0, (sum, t) => sum + t.amount);
   }
 
@@ -122,6 +280,7 @@ class TransactionProvider with ChangeNotifier {
         _selectedBank != null ||
         _selectedApp != null ||
         _selectedPayee != null ||
+        _selectedPaymentMode != null ||
         _selectedYear != null ||
         _selectedType != null ||
         _onlyWastedSpends ||
@@ -130,6 +289,45 @@ class TransactionProvider with ChangeNotifier {
 
   bool get hasActiveOtpFilters {
     return _selectedOtpService != null || _selectedOtpSender != null;
+  }
+
+  // Get list of unique categories from transactions + standard categories
+  List<String> get availableCategories {
+    final cats = <String>{...AppConstants.allCategories};
+    for (final t in _allTransactions) {
+      if (t.category.trim().isNotEmpty) {
+        cats.add(t.category.trim());
+      }
+    }
+    cats.remove(AppConstants.categoryCreditAutoPay);
+    final sorted = cats.toList()..sort();
+    return [AppConstants.categoryCreditAutoPay, ...sorted];
+  }
+
+  /// All transactions matching Credit Charges, AutoPay, EMI, or Subscriptions (across all history)
+  List<TransactionModel> get allCreditAutoPaySubTransactions {
+    return _allTransactions.where((t) => t.isCreditAutoPayOrSubscription()).toList();
+  }
+
+  /// Total sum of all Credit Charges, AutoPay, EMI & Subscription transactions (across all history)
+  double get allCreditAutoPaySubSum {
+    return allCreditAutoPaySubTransactions.fold<double>(0.0, (sum, t) => sum + t.amount);
+  }
+
+  /// Drill down directly into the unified Credit, AutoPay & Subscriptions category
+  void drillDownByCreditAutoPaySub() {
+    drillDownByCategory(AppConstants.categoryCreditAutoPay);
+  }
+
+  // Get list of unique payment modes from transactions
+  List<String> get availablePaymentModes {
+    final modes = _allTransactions
+        .map((t) => t.paymentMode)
+        .where((m) => m.isNotEmpty)
+        .toSet()
+        .toList();
+    modes.sort();
+    return modes;
   }
 
   // Get list of unique banks from transactions
@@ -145,9 +343,17 @@ class TransactionProvider with ChangeNotifier {
 
   // Get distinct years from transactions
   List<int> get availableYears {
-    final years = _allTransactions.map((t) => t.dateTime.year).toSet().toList();
-    if (!years.contains(DateTime.now().year)) {
-      years.add(DateTime.now().year);
+    final currentYear = DateTime.now().year;
+    final years = _allTransactions
+        .map((t) => t.dateTime.year)
+        .where((y) => y >= 2025)
+        .toSet()
+        .toList();
+    if (!years.contains(currentYear) && currentYear >= 2025) {
+      years.add(currentYear);
+    }
+    if (years.isEmpty) {
+      years.add(2025);
     }
     years.sort((a, b) => b.compareTo(a));
     return years;
@@ -179,7 +385,7 @@ class TransactionProvider with ChangeNotifier {
 
   // Top Payees / Senders (Who money was paid to most often or highest sum)
   List<PayeeSummary> get topPaidSenders {
-    final expenses = _allTransactions.where((t) => !t.isCredit).toList();
+    final expenses = _allTransactions.where((t) => !t.isCredit && t.category != 'Self Transfer').toList();
     if (expenses.isEmpty) return [];
 
     final total = expenses.fold<double>(0.0, (s, t) => s + t.amount);
@@ -209,11 +415,193 @@ class TransactionProvider with ChangeNotifier {
     return topPaidSenders.map((p) => p.name).toList();
   }
 
+  // Check if a newly parsed transaction is a duplicate of an existing one (by UTR or same amount+type on same day)
+  bool _isDuplicateTransaction(
+    TransactionModel candidate,
+    List<TransactionModel> pool, {
+    bool isCrossChannelEmailFallback = false,
+  }) {
+    final candidateUtr = candidate.utrNumber;
+    for (final existing in pool) {
+      if (existing.rawSms == candidate.rawSms) return true;
+      if (candidateUtr != null && candidateUtr.length >= 8) {
+        final existingUtr = existing.utrNumber;
+        if (existingUtr != null &&
+            existingUtr == candidateUtr &&
+            existing.isCredit == candidate.isCredit &&
+            (existing.amount - candidate.amount).abs() < 0.01) {
+          return true;
+        }
+      }
+      // When checking Gmail fallback against SMS transactions:
+      // if an SMS with the exact same amount and credit/debit type already arrived within 18 hours,
+      // treat it as already received via SMS so we only import *missing* SMS transactions from Gmail.
+      if (isCrossChannelEmailFallback) {
+        if (existing.isCredit == candidate.isCredit &&
+            (existing.amount - candidate.amount).abs() < 0.01 &&
+            existing.dateTime.difference(candidate.dateTime).inHours.abs() <= 18) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // ==================== CREDIT CARD BILLS & SMART SMS PERSISTENCE ====================
+
+  Future<void> _loadPersistedBillsAndSmartSms() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final billsJson = prefs.getStringList(_prefCreditCardBills) ?? [];
+      _creditCardBills = billsJson
+          .map((s) {
+            try {
+              return CreditCardBillModel.fromJson(s);
+            } catch (_) {
+              return null;
+            }
+          })
+          .whereType<CreditCardBillModel>()
+          .toList();
+      _creditCardBills.sort((a, b) => a.dueDate.compareTo(b.dueDate));
+
+      final smartJson = prefs.getStringList(_prefSmartSmsCache) ?? [];
+      _allSmartSms = smartJson
+          .map((s) {
+            try {
+              return SmartSmsModel.fromJson(s);
+            } catch (_) {
+              return null;
+            }
+          })
+          .whereType<SmartSmsModel>()
+          .toList();
+      _allSmartSms.sort((a, b) => b.dateTime.compareTo(a.dateTime));
+    } catch (_) {}
+  }
+
+  Future<void> _saveCreditCardBills() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(
+        _prefCreditCardBills,
+        _creditCardBills.map((b) => b.toJson()).toList(),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _saveSmartSmsCache() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final loanEnquiries = _allSmartSms.where((s) => s.isLoanEnquiry).toList();
+      final others = _allSmartSms.where((s) => !s.isLoanEnquiry).toList();
+      final cappedOthers = others.length > 600 ? others.sublist(0, 600) : others;
+      final combined = [...loanEnquiries, ...cappedOthers]
+        ..sort((a, b) => b.dateTime.compareTo(a.dateTime));
+      await prefs.setStringList(
+        _prefSmartSmsCache,
+        combined.map((s) => s.toJson()).toList(),
+      );
+    } catch (_) {}
+  }
+
+  void _mergeSmartSms(List<SmartSmsModel> incoming) {
+    bool changed = false;
+    for (final item in incoming) {
+      final exists = _allSmartSms.any((existing) =>
+          existing.body == item.body &&
+          existing.dateTime.difference(item.dateTime).inMinutes.abs() < 10);
+      if (!exists) {
+        _allSmartSms.add(item);
+        changed = true;
+      }
+    }
+    // Also inspect existing transactions' rawSms for any loan/EMI/mandate insights
+    for (final tx in _allTransactions) {
+      final classified = SmartSmsModel.classifyMessage(
+        sender: tx.bankName,
+        body: tx.rawSms,
+        dateTime: tx.dateTime,
+      );
+      if (classified != null) {
+        final exists = _allSmartSms.any((existing) => existing.body == classified.body);
+        if (!exists) {
+          _allSmartSms.add(classified);
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      _allSmartSms.sort((a, b) => b.dateTime.compareTo(a.dateTime));
+      _saveSmartSmsCache();
+    }
+  }
+
+  Future<bool> _registerDetectedCreditCardBill(
+    CreditCardBillModel bill, {
+    bool notifyIfDueSoon = false,
+  }) async {
+    final idx = _creditCardBills.indexWhere((b) =>
+        b.id == bill.id ||
+        (b.bankName.toLowerCase() == bill.bankName.toLowerCase() &&
+            b.cardLast4 == bill.cardLast4 &&
+            b.dueDate.year == bill.dueDate.year &&
+            b.dueDate.month == bill.dueDate.month));
+
+    if (idx == -1) {
+      _creditCardBills.add(bill);
+      _creditCardBills.sort((a, b) => a.dueDate.compareTo(b.dueDate));
+      await _saveCreditCardBills();
+      if (notifyIfDueSoon && (bill.isDueSoon || bill.isOverdue)) {
+        await _notificationService.showCreditCardReminder(bill);
+      }
+      return true;
+    } else {
+      final existing = _creditCardBills[idx];
+      if ((existing.totalAmountDue - bill.totalAmountDue).abs() > 0.01) {
+        _creditCardBills[idx] = bill.copyWith(isPaid: existing.isPaid);
+        await _saveCreditCardBills();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<void> markCreditCardBillPaid(String id, {bool isPaid = true}) async {
+    final idx = _creditCardBills.indexWhere((b) => b.id == id);
+    if (idx != -1) {
+      _creditCardBills[idx] = _creditCardBills[idx].copyWith(isPaid: isPaid);
+      await _saveCreditCardBills();
+      notifyListeners();
+    }
+  }
+
+  Future<void> addCustomCreditCardReminder(CreditCardBillModel bill) async {
+    await _registerDetectedCreditCardBill(bill, notifyIfDueSoon: true);
+    notifyListeners();
+  }
+
+  Future<void> removeCreditCardBill(String id) async {
+    _creditCardBills.removeWhere((b) => b.id == id);
+    await _saveCreditCardBills();
+    notifyListeners();
+  }
+
+  Future<void> _checkAndNotifyCreditCardReminders() async {
+    for (final bill in upcomingCreditCardBills) {
+      if (bill.isDueSoon || bill.isOverdue) {
+        await _notificationService.showCreditCardReminder(bill);
+      }
+    }
+  }
+
   // Initialize and load transactions
   Future<void> initialize() async {
+    await _loadPersistedBillsAndSmartSms();
     await loadTransactions();
     _startSmsListener();
-    syncFromSMS(limit: 50);
+    await syncFromSMS(limit: 120);
+    await syncFromGmailAndRcs();
   }
 
   void _startSmsListener() {
@@ -227,10 +615,27 @@ class TransactionProvider with ChangeNotifier {
           }
           return;
         }
+        if (sms['smartSms'] != null && sms['smartSms'] is SmartSmsModel) {
+          _mergeSmartSms([sms['smartSms'] as SmartSmsModel]);
+          notifyListeners();
+        }
         final body = sms['body'] as String? ?? '';
         final sender = sms['sender'] as String? ?? '';
         final date = sms['date'] as DateTime? ?? DateTime.now();
         if (body.isEmpty) return;
+
+        // Check if it's a Credit Card bill reminder
+        final bill = _parserService.parseCreditCardBill(
+          text: body,
+          sender: sender,
+          receivedDate: date,
+          source: sender.toLowerCase().contains('rbm.goog') ? 'RCS' : 'SMS',
+        );
+        if (bill != null) {
+          await _registerDetectedCreditCardBill(bill, notifyIfDueSoon: true);
+          notifyListeners();
+        }
+
         final exists = await _repository.transactionExists(body);
         if (!exists) {
           TransactionModel? transaction;
@@ -253,7 +658,7 @@ class TransactionProvider with ChangeNotifier {
               receivedDate: date,
             );
           }
-          if (transaction != null) {
+          if (transaction != null && !_isDuplicateTransaction(transaction, _allTransactions)) {
             await _repository.addTransaction(transaction);
             await _notificationService.showTransactionNotification(transaction);
             await loadTransactions();
@@ -265,7 +670,6 @@ class TransactionProvider with ChangeNotifier {
     });
   }
 
-  
   Future<void> loadTransactions() async {
     _isLoading = true;
     _error = null;
@@ -273,7 +677,10 @@ class TransactionProvider with ChangeNotifier {
 
     try {
       _allTransactions = await _repository.getAllTransactions();
+      _allTransactions.sort((a, b) => b.dateTime.compareTo(a.dateTime));
+      _updateBankBalancesFromTransactions();
       _allOtps = List<OtpModel>.from(_smsService.cachedOtps);
+      _mergeSmartSms(_smsService.cachedSmartSms);
       _applyFilters();
       _isLoading = false;
       notifyListeners();
@@ -288,42 +695,108 @@ class TransactionProvider with ChangeNotifier {
     if (_isSyncing) return;
     _isSyncing = true;
     _error = null;
+    _syncProcessedCount = 0;
+    _syncTotalCount = 0;
     notifyListeners();
 
     try {
       final smsList = await _smsService.readExistingSMS(limit: limit);
       _allOtps = List<OtpModel>.from(_smsService.cachedOtps);
+      _mergeSmartSms(_smsService.cachedSmartSms);
+
+      // Scan all fetched messages for Credit Card Bills & Due Dates
+      for (final sms in smsList) {
+        final body = sms['body'] as String? ?? '';
+        final sender = sms['sender'] as String? ?? '';
+        final date = sms['date'] as DateTime? ?? DateTime.now();
+        final source = sms['source'] as String? ?? 'SMS';
+        final bill = _parserService.parseCreditCardBill(
+          text: body,
+          sender: sender,
+          receivedDate: date,
+          source: source,
+        );
+        if (bill != null) {
+          await _registerDetectedCreditCardBill(bill);
+        }
+      }
+
+      // Filter out SMS messages that already exist in DB
+      final pendingSms = <Map<String, dynamic>>[];
+      for (final sms in smsList) {
+        final body = sms['body'] as String? ?? '';
+        if (body.isEmpty) continue;
+        final exists = await _repository.transactionExists(body);
+        if (!exists) {
+          pendingSms.add(sms);
+        }
+      }
+
+      _syncTotalCount = pendingSms.length;
+      notifyListeners();
 
       final newTransactions = <TransactionModel>[];
-      for (final sms in smsList) {
-        final exists = await _repository.transactionExists(sms['body']);
-        if (exists) continue;
+      const int batchSize = 10;
 
-        TransactionModel? transaction;
+      for (int i = 0; i < pendingSms.length; i += batchSize) {
+        final end = (i + batchSize < pendingSms.length) ? i + batchSize : pendingSms.length;
+        final chunk = pendingSms.sublist(i, end);
+        final bodies = chunk.map((s) => s['body'] as String).toList();
+
+        List<Map<String, dynamic>?> aiResults = [];
         try {
-          final aiResult = await _smsService.parseSmsWithAi(sms['body'])
-              .timeout(const Duration(seconds: 8), onTimeout: () => null);
-          if (aiResult != null && aiResult['isTransaction'] != false) {
-            transaction = _parserService.createTransactionFromAiResult(
-              aiResult: aiResult,
-              smsBody: sms['body'],
-              sender: sms['sender'],
-              receivedDate: sms['date'],
+          aiResults = await _smsService.parseSmsBatchWithAi(bodies)
+              .timeout(const Duration(seconds: 18), onTimeout: () => List.filled(chunk.length, null));
+        } catch (_) {
+          aiResults = List.filled(chunk.length, null);
+        }
+
+        for (int j = 0; j < chunk.length; j++) {
+          final sms = chunk[j];
+          final body = sms['body'] as String;
+          final sender = sms['sender'] as String;
+          final date = sms['date'] as DateTime;
+          final aiRes = (j < aiResults.length) ? aiResults[j] : null;
+
+          TransactionModel? transaction;
+
+          // 1. If AI successfully processed the SMS
+          if (aiRes != null) {
+            if (aiRes['isTransaction'] == true) {
+              transaction = _parserService.createTransactionFromAiResult(
+                aiResult: aiRes,
+                smsBody: body,
+                sender: sender,
+                receivedDate: date,
+              );
+            }
+          }
+
+          // 2. Always run regex parser as fallback (especially important for RCS formatted credit alerts)
+          if (transaction == null) {
+            transaction = _parserService.parseSMS(
+              smsBody: body,
+              sender: sender,
+              receivedDate: date,
             );
           }
-        } catch (_) {}
 
-        if (transaction == null) {
-          transaction = _parserService.parseSMS(
-            smsBody: sms['body'],
-            sender: sms['sender'],
-            receivedDate: sms['date'],
-          );
+          if (transaction != null &&
+              !_isDuplicateTransaction(transaction, _allTransactions) &&
+              !_isDuplicateTransaction(transaction, newTransactions)) {
+            newTransactions.add(transaction);
+          }
+
+          // Detect bank balance in SMS
+          final detectedBal = ParserService.extractAvailableBalance(body);
+          if (detectedBal != null && _latestDetectedBankBalance == null) {
+            _latestDetectedBankBalance = detectedBal;
+            _latestDetectedBank = transaction?.bankName ?? _parserService.detectBank(sender.isNotEmpty ? sender : body);
+          }
         }
 
-        if (transaction != null) {
-          newTransactions.add(transaction);
-        }
+        _syncProcessedCount = end;
+        notifyListeners();
       }
 
       if (newTransactions.isNotEmpty) {
@@ -331,12 +804,154 @@ class TransactionProvider with ChangeNotifier {
         await loadTransactions();
       }
 
+      await _checkAndNotifyCreditCardReminders();
       _isSyncing = false;
       notifyListeners();
     } catch (e) {
       _error = e.toString();
       _isSyncing = false;
       notifyListeners();
+    }
+  }
+
+  /// Syncs live RCS notifications, MMS rich cards, and Gmail messages (fallback for missing SMS transactions + Credit Card reminders + Loan Enquiries)
+  Future<Map<String, int>> syncFromGmailAndRcs({bool manualTrigger = false}) async {
+    if (_isEmailSyncing) {
+      return {'transactions': 0, 'bills': 0, 'smartSms': 0};
+    }
+    _isEmailSyncing = true;
+    notifyListeners();
+
+    int importedTxCount = 0;
+    int importedBillsCount = 0;
+    int importedSmartCount = 0;
+
+    try {
+      final combinedPayloads = <Map<String, dynamic>>[];
+
+      // 1. Drain live captured RCS & Gmail notifications
+      final capturedNotifs = await EmailSyncService.drainCapturedNotifications(clear: true);
+      combinedPayloads.addAll(capturedNotifs);
+
+      // 2. Read RCS MMS messages from device
+      final rcsMessages = await EmailSyncService.readRcsMessages(limit: 120);
+      combinedPayloads.addAll(rcsMessages);
+
+      // 3. Fetch Gmail financial emails if configured & enabled
+      final gmailSettings = await EmailSyncService.getGmailSettings();
+      if (gmailSettings['isConfigured'] == true &&
+          (manualTrigger || gmailSettings['autoSync'] == true)) {
+        final emails = await EmailSyncService.fetchRecentFinancialEmails(
+          daysBack: 30,
+          maxEmails: 45,
+        );
+        combinedPayloads.addAll(emails);
+      }
+
+      final newTransactions = <TransactionModel>[];
+      final newSmartSms = <SmartSmsModel>[];
+
+      for (final item in combinedPayloads) {
+        final sender = (item['sender'] ?? 'Alert').toString();
+        final body = (item['body'] ?? '').toString();
+        final date = (item['date'] is DateTime)
+            ? (item['date'] as DateTime)
+            : DateTime.now();
+        final source = (item['source'] ?? 'RCS').toString();
+
+        if (body.isEmpty) continue;
+
+        // A. Check for Credit Card Bill / Due Date Reminder
+        final bill = _parserService.parseCreditCardBill(
+          text: body,
+          sender: sender,
+          receivedDate: date,
+          source: source,
+        );
+        if (bill != null) {
+          final added = await _registerDetectedCreditCardBill(
+            bill,
+            notifyIfDueSoon: true,
+          );
+          if (added) importedBillsCount++;
+        }
+
+        // B. Check for Loan Enquiry or Useful Categorized SMS
+        final smart = SmartSmsModel.classifyMessage(
+          sender: sender,
+          body: body,
+          dateTime: date,
+          source: source,
+        );
+        if (smart != null) {
+          newSmartSms.add(smart);
+          importedSmartCount++;
+        }
+
+        // C. Check for Transaction (Fallback if SMS was NOT received)
+        final alreadyInDb = await _repository.transactionExists(body);
+        if (!alreadyInDb) {
+          final tx = _parserService.parseSMS(
+            smsBody: body,
+            sender: sender,
+            receivedDate: date,
+          );
+          if (tx != null) {
+            final isCrossChannel = source == 'Gmail';
+            if (!_isDuplicateTransaction(
+                  tx,
+                  _allTransactions,
+                  isCrossChannelEmailFallback: isCrossChannel,
+                ) &&
+                !_isDuplicateTransaction(
+                  tx,
+                  newTransactions,
+                  isCrossChannelEmailFallback: isCrossChannel,
+                )) {
+              newTransactions.add(tx);
+              importedTxCount++;
+            }
+          }
+        }
+      }
+
+      if (newSmartSms.isNotEmpty) {
+        _mergeSmartSms(newSmartSms);
+      }
+
+      if (newTransactions.isNotEmpty) {
+        await _repository.addTransactions(newTransactions);
+        await loadTransactions();
+      }
+
+      _lastEmailImportedCount = importedTxCount;
+    } catch (e) {
+      print('Error in syncFromGmailAndRcs: $e');
+    } finally {
+      _isEmailSyncing = false;
+      notifyListeners();
+    }
+
+    return {
+      'transactions': importedTxCount,
+      'bills': importedBillsCount,
+      'smartSms': importedSmartCount,
+    };
+  }
+
+  Future<void> addManualTransaction(TransactionModel transaction) async {
+    await addTransaction(transaction);
+  }
+
+  Future<void> checkBudgetAndNotify(double? budget) async {
+    if (budget == null || budget <= 0) return;
+    final monthSpends = currentMonthExpense;
+
+    if (monthSpends >= budget * 0.8) {
+      await _notificationService.showBudgetAlert(
+        spent: monthSpends,
+        budget: budget,
+      );
     }
   }
 
@@ -357,6 +972,30 @@ class TransactionProvider with ChangeNotifier {
     } catch (e) {
       _error = e.toString();
       notifyListeners();
+    }
+  }
+
+  /// Batch-updates the category for all transactions matching a merchant/description
+  Future<int> batchUpdateCategoryForMerchant(String description, String newCategory) async {
+    try {
+      final target = description.trim().toLowerCase();
+      if (target.isEmpty) return 0;
+
+      int updatedCount = 0;
+      for (final t in _allTransactions) {
+        if (t.description.trim().toLowerCase() == target && t.category != newCategory) {
+          await _repository.updateTransaction(t.copyWith(category: newCategory));
+          updatedCount++;
+        }
+      }
+      if (updatedCount > 0) {
+        await loadTransactions();
+      }
+      return updatedCount;
+    } catch (e) {
+      _error = e.toString();
+      notifyListeners();
+      return 0;
     }
   }
 
@@ -382,25 +1021,51 @@ class TransactionProvider with ChangeNotifier {
 
   void setCategoryFilter(String? category) {
     _selectedCategory = category;
-    _applyFilters();
+    if (category != null) {
+      _ensureResultsOrExpandDateRange();
+    } else {
+      _applyFilters();
+    }
     notifyListeners();
   }
 
   void setBankFilter(String? bankName) {
     _selectedBank = bankName;
-    _applyFilters();
+    if (bankName != null) {
+      _ensureResultsOrExpandDateRange();
+    } else {
+      _applyFilters();
+    }
     notifyListeners();
   }
 
   void setAppFilter(String? app) {
     _selectedApp = app;
-    _applyFilters();
+    if (app != null) {
+      _ensureResultsOrExpandDateRange();
+    } else {
+      _applyFilters();
+    }
     notifyListeners();
   }
 
   void setPayeeFilter(String? payee) {
     _selectedPayee = payee;
-    _applyFilters();
+    if (payee != null) {
+      _ensureResultsOrExpandDateRange();
+    } else {
+      _applyFilters();
+    }
+    notifyListeners();
+  }
+
+  void setPaymentModeFilter(String? mode) {
+    _selectedPaymentMode = mode;
+    if (mode != null) {
+      _ensureResultsOrExpandDateRange();
+    } else {
+      _applyFilters();
+    }
     notifyListeners();
   }
 
@@ -438,15 +1103,115 @@ class TransactionProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  void clearFilters() {
-    _dateRangeType = DateRangeType.all;
+  void _clearSubFiltersOnly() {
     _selectedCategory = null;
     _selectedBank = null;
     _selectedApp = null;
     _selectedPayee = null;
+    _selectedPaymentMode = null;
     _selectedYear = null;
     _selectedType = null;
     _onlyWastedSpends = false;
+  }
+
+  void _ensureResultsOrExpandDateRange({double? expectedTotal}) {
+    _applyFilters();
+    final currentSum = filteredTotalAmount;
+    final sumMismatch = expectedTotal != null &&
+        expectedTotal > 0 &&
+        (currentSum - expectedTotal).abs() > 1.0;
+
+    if ((_filteredTransactions.isEmpty || sumMismatch) &&
+        _dateRangeType != DateRangeType.all) {
+      _dateRangeType = DateRangeType.all;
+      _applyFilters();
+    }
+  }
+
+  void drillDownAll() {
+    _clearSubFiltersOnly();
+    _applyFilters();
+    notifyListeners();
+  }
+
+  void drillDownByType(bool? isCredit, {double? expectedTotal}) {
+    _clearSubFiltersOnly();
+    _selectedType = isCredit;
+    _ensureResultsOrExpandDateRange(expectedTotal: expectedTotal);
+    notifyListeners();
+  }
+
+  void drillDownByBank(String bankName, {double? expectedTotal}) {
+    _clearSubFiltersOnly();
+    _selectedBank = bankName;
+    _ensureResultsOrExpandDateRange(expectedTotal: expectedTotal);
+    notifyListeners();
+  }
+
+  void drillDownByApp(String appName, {double? expectedTotal}) {
+    _clearSubFiltersOnly();
+    _selectedApp = appName;
+    _selectedType = false;
+    _ensureResultsOrExpandDateRange(expectedTotal: expectedTotal);
+    if (_filteredTransactions.isEmpty) {
+      _selectedType = null;
+      _ensureResultsOrExpandDateRange(expectedTotal: expectedTotal);
+    }
+    notifyListeners();
+  }
+
+  void drillDownByPayee(String payeeName, {double? expectedTotal}) {
+    _clearSubFiltersOnly();
+    _selectedPayee = payeeName;
+    _selectedType = false;
+    _ensureResultsOrExpandDateRange(expectedTotal: expectedTotal);
+    if (_filteredTransactions.isEmpty) {
+      _selectedType = null;
+      _ensureResultsOrExpandDateRange(expectedTotal: expectedTotal);
+    }
+    notifyListeners();
+  }
+
+  void drillDownByCategory(String category, {double? expectedTotal}) {
+    _clearSubFiltersOnly();
+    _selectedCategory = category;
+    final lowerCat = category.trim().toLowerCase();
+    final isIncomeOrTransferCat = lowerCat == 'salary' ||
+        lowerCat == 'refund' ||
+        lowerCat == 'self transfer';
+    final isUnifiedCreditCat =
+        lowerCat == AppConstants.categoryCreditAutoPay.toLowerCase() ||
+        lowerCat == 'credit, autopay & subscriptions';
+
+    if (!isIncomeOrTransferCat && !isUnifiedCreditCat) {
+      _selectedType = false;
+    }
+    _ensureResultsOrExpandDateRange(expectedTotal: expectedTotal);
+    if (_filteredTransactions.isEmpty && _selectedType != null) {
+      _selectedType = null;
+      _ensureResultsOrExpandDateRange(expectedTotal: expectedTotal);
+    }
+    notifyListeners();
+  }
+
+  void drillDownByPaymentMode(String mode, {double? expectedTotal}) {
+    _clearSubFiltersOnly();
+    _selectedPaymentMode = mode;
+    _ensureResultsOrExpandDateRange(expectedTotal: expectedTotal);
+    notifyListeners();
+  }
+
+  void drillDownByWaste({double? expectedTotal}) {
+    _clearSubFiltersOnly();
+    _onlyWastedSpends = true;
+    _selectedType = false;
+    _ensureResultsOrExpandDateRange(expectedTotal: expectedTotal);
+    notifyListeners();
+  }
+
+  void clearFilters() {
+    _dateRangeType = DateRangeType.all;
+    _clearSubFiltersOnly();
     _customStartDate = null;
     _customEndDate = null;
     _applyFilters();
@@ -501,24 +1266,89 @@ class TransactionProvider with ChangeNotifier {
     }
 
     if (_selectedCategory != null) {
-      filtered = filtered.where((t) => t.category == _selectedCategory).toList();
+      final targetCat = _selectedCategory!.trim().toLowerCase();
+      final isUnifiedCreditAutoPaySub =
+          targetCat == AppConstants.categoryCreditAutoPay.toLowerCase() ||
+          targetCat == 'credit, autopay & subscriptions';
+
+      if (isUnifiedCreditAutoPaySub) {
+        filtered = filtered.where((t) {
+          return t.isCreditAutoPayOrSubscription() ||
+              t.category.trim().toLowerCase() == targetCat;
+        }).toList();
+      } else {
+        final normalizedTarget = CategorizationService().normalizeCategory(_selectedCategory!).trim().toLowerCase();
+        filtered = filtered.where((t) {
+          if (targetCat != 'self transfer' && t.category == 'Self Transfer') {
+            return false;
+          }
+          final rawCat = t.category.trim().toLowerCase();
+          final normCat = CategorizationService().normalizeCategory(t.category).trim().toLowerCase();
+          if (rawCat == targetCat || normCat == targetCat || rawCat == normalizedTarget) {
+            return true;
+          }
+          final corpApp = _identifyCorporateApp(t.description)?.toLowerCase();
+          final cleanApp = AnalyticsService.cleanAppName(t.description).toLowerCase();
+          final cleanPayee = _cleanPayeeName(t.description).toLowerCase();
+          if (corpApp == targetCat || cleanApp == targetCat || cleanPayee == targetCat) {
+            return true;
+          }
+          return false;
+        }).toList();
+      }
     }
 
     if (_selectedBank != null) {
-      filtered = filtered.where((t) => t.bankName == _selectedBank).toList();
+      final targetBank = _selectedBank!.trim().toLowerCase();
+      filtered = filtered.where((t) {
+        if (t.category == 'Self Transfer') return false;
+        final rawBank = t.bankName.trim();
+        final normalizedBank = (rawBank.isNotEmpty && rawBank != 'Unknown') ? rawBank : 'Other Bank';
+        final fallbackBank = (rawBank.isNotEmpty && rawBank != 'Unknown') ? rawBank : 'Bank';
+        final last4 = ParserService.extractAccountLast4(t.rawSms);
+        final keyWithLast4 = last4 != null ? '$fallbackBank (..$last4)' : fallbackBank;
+
+        if (rawBank.toLowerCase() == targetBank) return true;
+        if (normalizedBank.toLowerCase() == targetBank) return true;
+        if (fallbackBank.toLowerCase() == targetBank) return true;
+        if (keyWithLast4.toLowerCase() == targetBank) return true;
+        if (targetBank.startsWith('${normalizedBank.toLowerCase()} (')) return true;
+        if (targetBank.startsWith('${fallbackBank.toLowerCase()} (')) return true;
+        return false;
+      }).toList();
+    }
+
+    if (_selectedPaymentMode != null) {
+      filtered = filtered.where((t) => t.paymentMode == _selectedPaymentMode).toList();
     }
 
     if (_selectedApp != null) {
+      final targetApp = _selectedApp!.trim().toLowerCase();
       filtered = filtered.where((t) {
-        final app = _identifyCorporateApp(t.description);
-        return app != null && app.toLowerCase() == _selectedApp!.toLowerCase();
+        if (t.category == 'Self Transfer') return false;
+        final corpApp = _identifyCorporateApp(t.description)?.toLowerCase();
+        final cleanApp = AnalyticsService.cleanAppName(t.description).toLowerCase();
+        final cleanPayee = _cleanPayeeName(t.description).toLowerCase();
+        final rawDesc = t.description.toLowerCase();
+        return corpApp == targetApp ||
+            cleanApp == targetApp ||
+            cleanPayee == targetApp ||
+            (targetApp.isNotEmpty && rawDesc.contains(targetApp));
       }).toList();
     }
 
     if (_selectedPayee != null) {
+      final targetPayee = _selectedPayee!.trim().toLowerCase();
       filtered = filtered.where((t) {
-        final payee = _cleanPayeeName(t.description);
-        return payee.toLowerCase() == _selectedPayee!.toLowerCase();
+        if (t.category == 'Self Transfer') return false;
+        final cleanPayee = _cleanPayeeName(t.description).toLowerCase();
+        final cleanApp = AnalyticsService.cleanAppName(t.description).toLowerCase();
+        final corpApp = _identifyCorporateApp(t.description)?.toLowerCase();
+        final rawDesc = t.description.toLowerCase();
+        return cleanPayee == targetPayee ||
+            cleanApp == targetPayee ||
+            corpApp == targetPayee ||
+            (targetPayee.isNotEmpty && rawDesc.contains(targetPayee));
       }).toList();
     }
 
@@ -530,6 +1360,7 @@ class TransactionProvider with ChangeNotifier {
       filtered = filtered.where((t) => t.isCredit == _selectedType).toList();
     }
 
+    filtered.sort((a, b) => b.dateTime.compareTo(a.dateTime));
     _filteredTransactions = filtered;
   }
 
@@ -548,7 +1379,7 @@ class TransactionProvider with ChangeNotifier {
       case DateRangeType.month:
         return {
           'start': app_date_utils.DateUtils.startOfMonth,
-          'end': app_date_utils.DateUtils.endOfToday,
+          'end': app_date_utils.DateUtils.endOfMonth,
         };
       case DateRangeType.sixMonths:
         final now = DateTime.now();

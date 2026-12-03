@@ -1,4 +1,5 @@
 import '../../services/backup_service.dart';
+import '../../services/export_service.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -10,6 +11,9 @@ import '../../core/theme/app_theme.dart';
 import 'debug_screen.dart';
 import 'import_sms_screen.dart';
 import 'import_file_screen.dart';
+import 'email_rcs_sync_screen.dart';
+import 'smart_sms_screen.dart';
+import '../../fleet/app/fleet_app.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -99,7 +103,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+        backgroundColor: isDark ? const Color(0xFF131B2E) : Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Text('Sync SMS with AI'),
         content: Column(
@@ -205,9 +209,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         bottom: false,
         child: Consumer<SettingsProvider>(
           builder: (context, provider, child) {
-            return CustomScrollView(
-              physics: const BouncingScrollPhysics(),
-              slivers: [
+            return RefreshIndicator(
+              onRefresh: () async {
+                await provider.initialize();
+              },
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                slivers: [
                 // Header
                 SliverToBoxAdapter(
                   child: Padding(
@@ -224,7 +232,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 fontSize: 24,
                                 fontWeight: FontWeight.w800,
                                 letterSpacing: -0.6,
-                                color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                color: isDark ? Colors.white : const Color(0xFF080C14),
                               ),
                             ),
                             const SizedBox(height: 2),
@@ -240,10 +248,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         Container(
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                            color: isDark ? const Color(0xFF131B2E) : Colors.white,
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
-                              color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+                              color: isDark ? const Color(0x2AFFFFFF) : const Color(0xFFE2E8F0),
                             ),
                           ),
                           child: const Icon(
@@ -253,6 +261,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ],
+                    ),
+                  ),
+                ),
+
+                // Machan Lorry Fleet Launcher
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                    child: Card(
+                      color: const Color(0xFF0A1628),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 18, vertical: 10),
+                        leading: const CircleAvatar(
+                          backgroundColor: Color(0x2610B981),
+                          child: Icon(Icons.local_shipping_rounded,
+                              color: Color(0xFF10B981)),
+                        ),
+                        title: const Text(
+                          'Machan Lorry Fleet & Maintenance',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        subtitle: const Text(
+                          'Live 3-lorry GPS tracking, maintenance & expenses',
+                          style: TextStyle(color: Colors.white70, fontSize: 12),
+                        ),
+                        trailing: const Icon(Icons.arrow_forward_ios_rounded,
+                            size: 16, color: Color(0xFF10B981)),
+                        onTap: () => Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const LorryFleetApp()),
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -278,6 +326,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
                     child: _buildPreferencesCard(provider, isDark),
+                  ),
+                ),
+
+                // Exclusions & Loan Filtering Section
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+                    child: _buildExclusionsCard(provider, isDark),
                   ),
                 ),
 
@@ -313,7 +369,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       child: Column(
                         children: [
                           Text(
-                            'FinTracker v1.0.0 (Pro Release)',
+                            'Expensify v1.0.0 (Pro Release)',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
@@ -339,6 +395,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   child: SizedBox(height: 110),
                 ),
               ],
+            ),
             );
           },
         ),
@@ -350,10 +407,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        color: isDark ? const Color(0xFF131B2E) : Colors.white,
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+          color: isDark ? const Color(0x2AFFFFFF) : const Color(0xFFE2E8F0),
           width: 1.2,
         ),
       ),
@@ -379,7 +436,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
-                      color: isDark ? Colors.white : const Color(0xFF0F172A),
+                      color: isDark ? Colors.white : const Color(0xFF080C14),
                     ),
                   ),
                   Text(
@@ -398,7 +455,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           Container(
             padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(
-              color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+              color: isDark ? const Color(0xFF080C14) : const Color(0xFFF1F5F9),
               borderRadius: BorderRadius.circular(16),
             ),
             child: Row(
@@ -452,7 +509,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           padding: const EdgeInsets.symmetric(vertical: 9),
           decoration: BoxDecoration(
             color: isSelected
-                ? (isDark ? const Color(0xFF334155) : Colors.white)
+                ? (isDark ? const Color(0x2AFFFFFF) : Colors.white)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
             boxShadow: isSelected
@@ -482,7 +539,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   fontSize: 11.5,
                   fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                   color: isSelected
-                      ? (isDark ? Colors.white : const Color(0xFF0F172A))
+                      ? (isDark ? Colors.white : const Color(0xFF080C14))
                       : (isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B)),
                 ),
               ),
@@ -497,10 +554,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        color: isDark ? const Color(0xFF131B2E) : Colors.white,
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+          color: isDark ? const Color(0x2AFFFFFF) : const Color(0xFFE2E8F0),
           width: 1.2,
         ),
       ),
@@ -529,13 +586,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w700,
-                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                          color: isDark ? Colors.white : const Color(0xFF080C14),
                         ),
                       ),
                       Text(
                         provider.hasCustomGeminiKey
                             ? 'Custom API Key Active'
-                            : 'Camspot Credentials Active',
+                            : 'Built-in AI Credentials Active',
                         style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
@@ -571,14 +628,128 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Widget _buildExclusionsCard(SettingsProvider provider, bool isDark) {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF131B2E) : Colors.white,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: isDark ? const Color(0x2AFFFFFF) : const Color(0xFFE2E8F0),
+          width: 1.2,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Excluded Payees & Loan Credits',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: isDark ? Colors.white : const Color(0xFF080C14),
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.add_circle_outline_rounded, color: AppTheme.primaryColor),
+                onPressed: () => _showAddExclusionDialog(context, provider),
+                tooltip: 'Add Exclusion',
+              ),
+            ],
+          ),
+          Text(
+            'Transactions matching these amounts, UPI IDs, or phone numbers will be excluded from recorded credit/income (e.g. loan repayments).',
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.35,
+              color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: provider.excludedKeywords.map((keyword) {
+              return Chip(
+                backgroundColor: isDark ? const Color(0xFF080C14) : const Color(0xFFF1F5F9),
+                label: Text(
+                  keyword,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: isDark ? Colors.white : const Color(0xFF080C14),
+                  ),
+                ),
+                deleteIcon: const Icon(Icons.close_rounded, size: 16),
+                deleteIconColor: Colors.redAccent,
+                onDeleted: () => provider.removeExclusion(keyword),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAddExclusionDialog(BuildContext context, SettingsProvider provider) {
+    final controller = TextEditingController();
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: isDark ? const Color(0xFF131B2E) : Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: const Text('Add Exclusion Filter'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Enter a phone number, UPI ID, payee name, or exact loan credit amount (e.g. 31900, 31870, or sakthipandy96-4@okicici).',
+              style: TextStyle(fontSize: 12.5),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: controller,
+              autofocus: true,
+              decoration: const InputDecoration(
+                hintText: 'e.g. 31900 or username@okaxis',
+                labelText: 'Keyword or Amount',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              if (controller.text.trim().isNotEmpty) {
+                provider.addExclusion(controller.text.trim());
+              }
+              Navigator.pop(ctx);
+            },
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildPreferencesCard(SettingsProvider provider, bool isDark) {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        color: isDark ? const Color(0xFF131B2E) : Colors.white,
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+          color: isDark ? const Color(0x2AFFFFFF) : const Color(0xFFE2E8F0),
           width: 1.2,
         ),
       ),
@@ -604,7 +775,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w600,
-                        color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        color: isDark ? Colors.white : const Color(0xFF080C14),
                       ),
                     ),
                     Text(
@@ -645,7 +816,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       style: TextStyle(
                         fontSize: 14.5,
                         fontWeight: FontWeight.w600,
-                        color: isDark ? Colors.white : const Color(0xFF0F172A),
+                        color: isDark ? Colors.white : const Color(0xFF080C14),
                       ),
                     ),
                     Text(
@@ -678,10 +849,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        color: isDark ? const Color(0xFF131B2E) : Colors.white,
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+          color: isDark ? const Color(0x2AFFFFFF) : const Color(0xFFE2E8F0),
           width: 1.2,
         ),
       ),
@@ -693,7 +864,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.w700,
-              color: isDark ? Colors.white : const Color(0xFF0F172A),
+              color: isDark ? Colors.white : const Color(0xFF080C14),
             ),
           ),
           const SizedBox(height: 12),
@@ -710,6 +881,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   )
                 : const Icon(Icons.chevron_right_rounded),
             onTap: _isSyncing ? null : _showSyncOptions,
+            isDark: isDark,
+          ),
+          const Divider(height: 16),
+          _buildSettingsTile(
+            icon: Icons.mark_email_read_rounded,
+            iconColor: const Color(0xFFEC4899),
+            title: 'Gmail, RCS & Credit Card Reminders',
+            subtitle: 'Connect Gmail for missing SMS, capture RCS credit alerts & due reminders',
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const EmailRcsSyncScreen()),
+              );
+            },
+            isDark: isDark,
+          ),
+          const Divider(height: 16),
+          _buildSettingsTile(
+            icon: Icons.fact_check_rounded,
+            iconColor: const Color(0xFFF59E0B),
+            title: 'Loan Enquiries & Useful SMS Hub',
+            subtitle: 'View CIBIL/loan enquiries, PF, travel, orders & bank mandate SMS',
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const SmartSmsScreen()),
+              );
+            },
             isDark: isDark,
           ),
           const Divider(height: 16),
@@ -744,6 +945,55 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const Divider(height: 16),
           _buildSettingsTile(
+            icon: Icons.picture_as_pdf_rounded,
+            iconColor: const Color(0xFFEF4444),
+            title: 'Export PDF Statement',
+            subtitle: 'Generate clean A4 expense/income PDF report',
+            trailing: const Icon(Icons.download_rounded, color: Color(0xFFEF4444)),
+            onTap: () async {
+              final tp = context.read<TransactionProvider>();
+              if (tp.allTransactions.isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('No transactions to export!')),
+                );
+                return;
+              }
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Generating PDF statement...'), duration: Duration(seconds: 1)),
+              );
+              await ExportService.exportToPdf(
+                transactions: tp.allTransactions,
+                totalIncome: tp.filteredIncomeSum,
+                totalExpense: tp.filteredExpenseSum,
+                netBalance: tp.filteredNetBalance,
+              );
+            },
+            isDark: isDark,
+          ),
+          const Divider(height: 16),
+          _buildSettingsTile(
+            icon: Icons.table_chart_rounded,
+            iconColor: const Color(0xFF10B981),
+            title: 'Export Excel (.xlsx) Sheet',
+            subtitle: 'Formatted Excel sheet with all transaction details',
+            trailing: const Icon(Icons.download_rounded, color: Color(0xFF10B981)),
+            onTap: () async {
+              final tp = context.read<TransactionProvider>();
+              if (tp.allTransactions.isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('No transactions to export!')),
+                );
+                return;
+              }
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Generating Excel (.xlsx) file...'), duration: Duration(seconds: 1)),
+              );
+              await ExportService.exportToExcel(transactions: tp.allTransactions);
+            },
+            isDark: isDark,
+          ),
+          const Divider(height: 16),
+          _buildSettingsTile(
             icon: Icons.backup_rounded,
             iconColor: const Color(0xFF10B981),
             title: 'Export Full Backup (JSON)',
@@ -771,10 +1021,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        color: isDark ? const Color(0xFF131B2E) : Colors.white,
         borderRadius: BorderRadius.circular(22),
         border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+          color: isDark ? const Color(0x2AFFFFFF) : const Color(0xFFE2E8F0),
           width: 1.2,
         ),
       ),
@@ -786,7 +1036,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             style: TextStyle(
               fontSize: 15,
               fontWeight: FontWeight.w700,
-              color: isDark ? Colors.white : const Color(0xFF0F172A),
+              color: isDark ? Colors.white : const Color(0xFF080C14),
             ),
           ),
           const SizedBox(height: 12),
@@ -893,7 +1143,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
-                      color: isDark ? Colors.white : const Color(0xFF0F172A),
+                      color: isDark ? Colors.white : const Color(0xFF080C14),
                     ),
                   ),
                   Text(
@@ -925,7 +1175,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+          backgroundColor: isDark ? const Color(0xFF131B2E) : Colors.white,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
           title: const Row(
             children: [
@@ -939,7 +1189,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'FinTracker uses Gemini AI to extract exact amounts, categories, and merchants from bank SMS.',
+                'Expensify uses Gemini AI to extract exact amounts, categories, and merchants from bank SMS.',
                 style: TextStyle(fontSize: 13, color: Colors.grey),
               ),
               const SizedBox(height: 16),
@@ -949,7 +1199,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   labelText: 'Gemini API Key',
                   hintText: provider.hasCustomGeminiKey
                       ? 'Custom key configured'
-                      : 'Default Camspot key active',
+                      : 'Default built-in key active',
                   border: const OutlineInputBorder(),
                   suffixIcon: provider.hasCustomGeminiKey
                       ? IconButton(
@@ -1014,7 +1264,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   provider.setGeminiApiKey(null);
                   Navigator.pop(dialogContext);
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Reset to Camspot default credentials')),
+                    const SnackBar(content: Text('Reset to default credentials')),
                   );
                 },
                 child: const Text('Reset Default'),
@@ -1045,7 +1295,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+        backgroundColor: isDark ? const Color(0xFF131B2E) : Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Text('Set Monthly Budget'),
         content: TextField(
@@ -1080,7 +1330,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     showDialog(
       context: context,
       builder: (context) => AlertDialog(
-        backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+        backgroundColor: isDark ? const Color(0xFF131B2E) : Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         title: const Text('Clear All Data?'),
         content: const Text(

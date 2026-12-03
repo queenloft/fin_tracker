@@ -33,9 +33,9 @@ class DateUtils {
 
   static DateTime get endOfMonth {
     final now = DateTime.now();
-    final nextMonth = DateTime(now.year, now.month + 1, 1);
-    final lastDayOfMonth = nextMonth.subtract(const Duration(days: 1));
-    return DateTime(lastDayOfMonth.year, lastDayOfMonth.month, lastDayOfMonth.day, 23, 59, 59, 999);
+    // Use DateTime(year, month + 1, 0) which is cleanly the last day of the current month
+    final lastDay = DateTime(now.year, now.month + 1, 0);
+    return DateTime(lastDay.year, lastDay.month, lastDay.day, 23, 59, 59, 999);
   }
 
   // Get start and end of last month

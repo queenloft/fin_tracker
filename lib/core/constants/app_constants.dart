@@ -13,13 +13,16 @@ class AppConstants {
   static const String categorySalary = 'Salary';
   static const String categoryEntertainment = 'Entertainment';
   static const String categorySubscriptions = 'Subscriptions';
+  static const String categoryCreditAutoPay = 'Credit, AutoPay & Subscriptions';
   static const String categoryHealth = 'Health & Medical';
   static const String categoryEducation = 'Education';
   static const String categoryInvestment = 'Investment';
   static const String categoryRefund = 'Refund';
+  static const String categoryTransfer = 'Self Transfer';
   static const String categoryOther = 'Other';
 
   static const List<String> allCategories = [
+    categoryCreditAutoPay,
     categoryFood,
     categoryGroceries,
     categoryTransport,
@@ -34,6 +37,7 @@ class AppConstants {
     categoryEducation,
     categoryInvestment,
     categoryRefund,
+    categoryTransfer,
     categoryOther,
   ];
 
@@ -180,6 +184,25 @@ class AppConstants {
       'apple music',
       'subscription',
     ],
+    categoryCreditAutoPay: [
+      'autopay',
+      'auto pay',
+      'auto-debit',
+      'autodebit',
+      'e-mandate',
+      'emandate',
+      'nach',
+      'ecs',
+      'standing instruction',
+      'si debit',
+      'credit charge',
+      'finance charge',
+      'late fee',
+      'annual fee',
+      'card fee',
+      'processing fee',
+      'surcharge',
+    ],
     categoryHealth: [
       'pharmacy',
       'hospital',
@@ -230,10 +253,12 @@ class AppConstants {
     categorySalary: Icons.account_balance_wallet,
     categoryEntertainment: Icons.movie,
     categorySubscriptions: Icons.subscriptions,
+    categoryCreditAutoPay: Icons.autorenew_rounded,
     categoryHealth: Icons.local_hospital,
     categoryEducation: Icons.school,
     categoryInvestment: Icons.trending_up,
     categoryRefund: Icons.money_off,
+    categoryTransfer: Icons.swap_horiz_rounded,
     categoryOther: Icons.more_horiz,
   };
 
@@ -249,10 +274,12 @@ class AppConstants {
     categorySalary: Color(0xFF48C9B0),
     categoryEntertainment: Color(0xFFFC5C65),
     categorySubscriptions: Color(0xFFEB3B5A),
+    categoryCreditAutoPay: Color(0xFF8B5CF6),
     categoryHealth: Color(0xFF45AAF2),
     categoryEducation: Color(0xFF26DE81),
     categoryInvestment: Color(0xFFFECE2F),
     categoryRefund: Color(0xFF20BF6B),
+    categoryTransfer: Color(0xFF6366F1),
     categoryOther: Color(0xFF778CA3),
   };
 
@@ -300,7 +327,7 @@ class AppConstants {
   // Gemini API Key
   static const String prefKeyGeminiApiKey = 'gemini_api_key';
 
-  // Gemini & Camspot AI Credentials (protected against public scanner revocation)
+  // Gemini AI Credentials (protected against public scanner revocation)
   static String get geminiApiKey {
     const encoded = 'QVEuQWI4Uk42Smg2ZmVXQTNvR0MzNDVfSFVJMC05Y2dud3lYbC1va2hJTXFhdlkxb1otdnc=';
     try {

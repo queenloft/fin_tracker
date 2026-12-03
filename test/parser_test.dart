@@ -1,5 +1,8 @@
-﻿import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart';
 import 'package:fin_tracker/services/parser_service.dart';
+import 'package:fin_tracker/services/export_service.dart';
+import 'package:fin_tracker/data/models/smart_sms_model.dart';
+import 'package:fin_tracker/data/models/credit_card_bill_model.dart';
 import 'package:fin_tracker/core/constants/app_constants.dart';
 
 void main() {
@@ -141,6 +144,7 @@ void main() {
       expect(txn.category, 'Subscriptions');
       expect(txn.description, 'Netflix');
     });
+
     test('createTransactionFromAiResult normalizes synonymous AI categories', () {
       final aiResult = {
         'isTransaction': true,
@@ -180,6 +184,71 @@ void main() {
 
       expect(txn, isNotNull);
       expect(txn!.category, AppConstants.categoryTransport);
+    });
+
+    test('Correctly parses richly formatted multi-line RCS credit alert', () {
+      const rcsMsg = '''
+✨ *HDFC Bank Credit Alert* ✨
+• *Amount Credited*: ₹15,500.00
+• *Account*: XX4512
+• *From*: ACME CORP NEFT
+• *Ref No*: HDFC99887766
+''';
+      final txn = parser.parseSMS(
+        smsBody: rcsMsg,
+        sender: 'HDFCBank',
+        receivedDate: DateTime.now(),
+      );
+
+      expect(txn, isNotNull);
+      expect(txn!.amount, 15500.0);
+      expect(txn.isCredit, true);
+    });
+
+    test('Correctly parses Credit Card bill due statement alert', () {
+      const billSms =
+          'Your HDFC Bank Credit Card ending 8899 statement is generated. Total Amount Due: Rs. 24,500.00. Minimum Amount Due: Rs. 1,250.00. Due Date: 15-Nov-2026.';
+      final bill = parser.parseCreditCardBill(
+        text: billSms,
+        sender: 'HDFC-CC',
+        receivedDate: DateTime(2026, 11, 1),
+      );
+
+      expect(bill, isNotNull);
+      expect(bill!.totalAmountDue, 24500.0);
+      expect(bill.minAmountDue, 1250.0);
+      expect(bill.cardLast4, '8899');
+    });
+
+    test('Correctly classifies Loan Enquiry & CIBIL check SMS', () {
+      const enquirySms =
+          'Dear Customer, your CIBIL credit report was accessed by BAJAJ FINANCE for Personal Loan enquiry of Rs 2,00,000 on 03-Nov-26.';
+      final smart = SmartSmsModel.classifyMessage(
+        sender: 'CIBIL',
+        body: enquirySms,
+        dateTime: DateTime.now(),
+      );
+
+      expect(smart, isNotNull);
+      expect(smart!.category, SmartSmsModel.categoryLoanEnquiry);
+      expect(smart.isLoanEnquiry, true);
+      expect(smart.amount, 200000.0);
+    });
+
+    test('Correctly parses CRED 1 Lakh transaction and extracts table details for PDF export', () {
+      const credSms =
+          'Rs. 1,00,000.00 debited from HDFC Bank A/c XX1234 towards CRED Club Credit Card Bill Payment. UTR: 630198765432.';
+      final txn = parser.parseSMS(
+        smsBody: credSms,
+        sender: 'HDFCBK',
+        receivedDate: DateTime.now(),
+      );
+
+      expect(txn, isNotNull);
+      expect(txn!.amount, 100000.0);
+      expect(txn.isCredit, false);
+      expect(ExportService.extractUtrOrRef(txn), '630198765432');
+      expect(ExportService.inferPaymentMode(txn), isNotEmpty);
     });
   });
 }

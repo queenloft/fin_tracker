@@ -1,21 +1,21 @@
-﻿import '../data/models/transaction_model.dart';
+import '../data/models/transaction_model.dart';
 import '../core/utils/date_utils.dart' as app_date_utils;
 import '../services/categorization_service.dart';
 
 class AnalyticsService {
   final CategorizationService _categorizationService = CategorizationService();
 
-  // Get total income for a date range
+  // Get total income for a date range (excluding Self Transfer)
   double getTotalIncome(List<TransactionModel> transactions) {
     return transactions
-        .where((t) => t.isCredit)
+        .where((t) => t.isCredit && t.category != 'Self Transfer')
         .fold<double>(0.0, (sum, t) => sum + t.amount);
   }
 
-  // Get total expense for a date range
+  // Get total expense for a date range (excluding Self Transfer)
   double getTotalExpense(List<TransactionModel> transactions) {
     return transactions
-        .where((t) => !t.isCredit)
+        .where((t) => !t.isCredit && t.category != 'Self Transfer')
         .fold<double>(0.0, (sum, t) => sum + t.amount);
   }
 
@@ -36,13 +36,171 @@ class AnalyticsService {
 
   // Get category breakdown
   Map<String, double> getCategoryBreakdown(List<TransactionModel> transactions) {
-    return _categorizationService.getCategoryBreakdown(transactions);
+    return _categorizationService.getCategoryBreakdown(
+      transactions.where((t) => t.category != 'Self Transfer').toList(),
+    );
+  }
+
+  // Get payment mode breakdown (UPI, Credit Card, Card, AutoPay, ATM, Cash, etc.)
+  Map<String, double> getPaymentModeBreakdown(List<TransactionModel> transactions) {
+    final map = <String, double>{};
+    for (final t in transactions) {
+      if (!t.isCredit && t.category != 'Self Transfer') {
+        final mode = t.paymentMode;
+        map[mode] = (map[mode] ?? 0.0) + t.amount;
+      }
+    }
+    return map;
+  }
+
+  // Detect recurring subscriptions, EMIs, utility bills & SIP commitments from SMS history
+  List<RecurringCommitment> getRecurringCommitments(
+    List<TransactionModel> transactions, {
+    List<TransactionModel>? historicalTransactions,
+  }) {
+    final expenses = transactions
+        .where((t) => !t.isCredit && t.category != 'Self Transfer')
+        .toList();
+    if (expenses.isEmpty) return [];
+
+    // Group current period transactions by normalized merchant/app name
+    final grouped = <String, List<TransactionModel>>{};
+    for (final t in expenses) {
+      final key = cleanAppName(t.description);
+      grouped.putIfAbsent(key, () => []).add(t);
+    }
+
+    // Also group historical transactions (if provided) to detect multi-month recurrence
+    final historySource = historicalTransactions ?? transactions;
+    final historyGrouped = <String, List<TransactionModel>>{};
+    for (final t in historySource.where((t) => !t.isCredit && t.category != 'Self Transfer')) {
+      final key = cleanAppName(t.description);
+      historyGrouped.putIfAbsent(key, () => []).add(t);
+    }
+
+    final commitments = <RecurringCommitment>[];
+    const subscriptionCategories = {
+      'Subscriptions',
+      'EMI',
+      'Rent',
+      'Investment',
+      'Bills & Utilities',
+    };
+
+    for (final entry in grouped.entries) {
+      final name = entry.key;
+      final txns = entry.value..sort((a, b) => b.dateTime.compareTo(a.dateTime));
+      final historyTxns = historyGrouped[name] ?? txns;
+      final latest = txns.first;
+
+      // Distinct months this merchant was paid across history
+      final distinctMonths = historyTxns
+          .map((t) => '${t.dateTime.year}-${t.dateTime.month}')
+          .toSet();
+
+      final isExplicitRecurring = subscriptionCategories.contains(latest.category) ||
+          latest.paymentMode == 'AutoPay';
+
+      // Include if it's in a recurring category/AutoPay OR paid in >= 2 distinct months with similar amounts
+      if (isExplicitRecurring || (distinctMonths.length >= 2 && historyTxns.length >= 2)) {
+        final avgHistoryAmount =
+            historyTxns.fold<double>(0.0, (s, t) => s + t.amount) / historyTxns.length;
+
+        // If not an explicit recurring category, verify amount consistency (within 35% variance)
+        if (!isExplicitRecurring) {
+          final consistentCount = historyTxns
+              .where((t) => (t.amount - avgHistoryAmount).abs() <= avgHistoryAmount * 0.35)
+              .length;
+          if (consistentCount < 2) continue;
+        }
+
+        final periodTotal = txns.fold<double>(0.0, (s, t) => s + t.amount);
+        final periodAvg = periodTotal / txns.length;
+
+        final nextDue = DateTime(
+          latest.dateTime.year,
+          latest.dateTime.month + 1,
+          latest.dateTime.day,
+        );
+
+        commitments.add(
+          RecurringCommitment(
+            title: name,
+            category: latest.category,
+            averageAmount: periodAvg,
+            occurrences: txns.length,
+            lastPaidDate: latest.dateTime,
+            nextEstimatedDate: nextDue,
+            isAutoPay: latest.paymentMode == 'AutoPay',
+          ),
+        );
+      }
+    }
+
+    commitments.sort((a, b) => b.totalSpent.compareTo(a.totalSpent));
+    return commitments.take(10).toList();
+  }
+
+  // 50/30/20 Needs vs Wants vs Savings rule analysis
+  NeedsWantsSavingsBreakdown getNeedsWantsSavings(List<TransactionModel> transactions) {
+    const needsCategories = {
+      'Groceries',
+      'Bills & Utilities',
+      'EMI',
+      'Rent',
+      'Health & Medical',
+      'Transport',
+      'Education',
+    };
+    const wantsCategories = {
+      'Food Delivery',
+      'Online Shopping',
+      'Entertainment',
+      'Subscriptions',
+      'Other',
+    };
+
+    double needs = 0.0;
+    double wants = 0.0;
+    double investments = 0.0;
+    final income = getTotalIncome(transactions);
+
+    for (final t in transactions) {
+      if (t.isCredit || t.category == 'Self Transfer' || t.category == 'Refund') {
+        continue;
+      }
+      if (t.category == 'Investment') {
+        investments += t.amount;
+      } else if (needsCategories.contains(t.category)) {
+        needs += t.amount;
+      } else if (wantsCategories.contains(t.category)) {
+        wants += t.amount;
+      } else {
+        wants += t.amount;
+      }
+    }
+
+    final totalOutflow = needs + wants + investments;
+    final unspentSavings = (income - totalOutflow) > 0 ? (income - totalOutflow) : 0.0;
+    final totalSavingsAndInvest = investments + unspentSavings;
+    final base = income > totalOutflow && income > 0 ? income : (totalOutflow > 0 ? totalOutflow : 1.0);
+
+    return NeedsWantsSavingsBreakdown(
+      needsAmount: needs,
+      wantsAmount: wants,
+      savingsAmount: totalSavingsAndInvest,
+      needsPercent: (needs / base) * 100,
+      wantsPercent: (wants / base) * 100,
+      savingsPercent: (totalSavingsAndInvest / base) * 100,
+    );
   }
 
   // Get biggest expense
   TransactionModel? getBiggestExpense(List<TransactionModel> transactions) {
-    final expenses = transactions.where((t) => !t.isCredit).toList();
-    
+    final expenses = transactions
+        .where((t) => !t.isCredit && t.category != 'Self Transfer')
+        .toList();
+
     if (expenses.isEmpty) return null;
 
     var biggest = expenses.first;
@@ -57,7 +215,9 @@ class AnalyticsService {
 
   // Get top spending category
   String? getTopSpendingCategory(List<TransactionModel> transactions) {
-    return _categorizationService.getTopSpendingCategory(transactions);
+    return _categorizationService.getTopSpendingCategory(
+      transactions.where((t) => t.category != 'Self Transfer').toList(),
+    );
   }
 
   // Get spending trend (monthly data for last N months)
@@ -116,7 +276,7 @@ class AnalyticsService {
     // Insight 1: Spending comparison
     if (previousExpense > 0) {
       final spendingChange = ((currentExpense - previousExpense) / previousExpense) * 100;
-      
+
       if (spendingChange > 20) {
         insights.add(
           '⚠️ You spent ${spendingChange.toStringAsFixed(0)}% more this period compared to last period',
@@ -131,7 +291,7 @@ class AnalyticsService {
     // Insight 2: Income comparison
     if (previousIncome > 0) {
       final incomeChange = ((currentIncome - previousIncome) / previousIncome) * 100;
-      
+
       if (incomeChange > 10) {
         insights.add(
           '💰 Your income increased by ${incomeChange.toStringAsFixed(0)}% this period',
@@ -148,7 +308,7 @@ class AnalyticsService {
       insights.add(
         '🛒 ${currentUselessPercent.toStringAsFixed(0)}% of your expenses are non-essential. Consider reducing these.',
       );
-    } else if (currentUselessPercent < 20) {
+    } else if (currentUselessPercent < 20 && currentExpense > 0) {
       insights.add(
         '👍 Only ${currentUselessPercent.toStringAsFixed(0)}% of expenses are non-essential. Keep it up!',
       );
@@ -166,7 +326,7 @@ class AnalyticsService {
     // Insight 5: Savings rate
     if (currentIncome > 0) {
       final savingsRate = ((currentIncome - currentExpense) / currentIncome) * 100;
-      
+
       if (savingsRate < 10) {
         insights.add(
           '⚠️ Your savings rate is only ${savingsRate.toStringAsFixed(0)}%. Try to save more!',
@@ -196,7 +356,7 @@ class AnalyticsService {
     final counts = <String, int>{};
 
     for (final transaction in transactions) {
-      if (!transaction.isCredit) {
+      if (!transaction.isCredit && transaction.category != 'Self Transfer') {
         counts[transaction.category] = (counts[transaction.category] ?? 0) + 1;
       }
     }
@@ -207,15 +367,16 @@ class AnalyticsService {
   // Get average transaction amount
   double getAverageTransactionAmount(List<TransactionModel> transactions) {
     if (transactions.isEmpty) return 0.0;
-    
+
     final total = transactions.fold<double>(0.0, (sum, t) => sum + t.amount);
     return total / transactions.length;
   }
+
   // Get App spending breakdown (e.g. Swiggy, Amazon, Zomato, Uber, Blinkit)
   Map<String, double> getAppSpendingBreakdown(List<TransactionModel> transactions) {
     final breakdown = <String, double>{};
     for (final t in transactions) {
-      if (!t.isCredit) {
+      if (!t.isCredit && t.category != 'Self Transfer') {
         final app = _cleanAppName(t.description);
         breakdown[app] = (breakdown[app] ?? 0.0) + t.amount;
       }
@@ -225,7 +386,9 @@ class AnalyticsService {
 
   // Get Top Spending Apps with percentages
   List<AppSpendItem> getTopAppSpends(List<TransactionModel> transactions, {int limit = 8}) {
-    final expenses = transactions.where((t) => !t.isCredit).toList();
+    final expenses = transactions
+        .where((t) => !t.isCredit && t.category != 'Self Transfer')
+        .toList();
     if (expenses.isEmpty) return [];
 
     final totalExpense = expenses.fold<double>(0.0, (sum, t) => sum + t.amount);
@@ -258,14 +421,25 @@ class AnalyticsService {
   Map<String, Map<String, double>> getBankBreakdown(List<TransactionModel> transactions) {
     final breakdown = <String, Map<String, double>>{};
     for (final t in transactions) {
+      if (t.category == 'Self Transfer') continue;
       final bank = t.bankName.isNotEmpty && t.bankName != 'Unknown' ? t.bankName : 'Other Bank';
       if (!breakdown.containsKey(bank)) {
-        breakdown[bank] = {'debit': 0.0, 'credit': 0.0, 'count': 0.0};
+        breakdown[bank] = {
+          'debit': 0.0,
+          'credit': 0.0,
+          'expense': 0.0,
+          'income': 0.0,
+          'count': 0.0,
+        };
       }
       if (t.isCredit) {
-        breakdown[bank]!['credit'] = (breakdown[bank]!['credit'] ?? 0.0) + t.amount;
+        final nextCredit = (breakdown[bank]!['credit'] ?? 0.0) + t.amount;
+        breakdown[bank]!['credit'] = nextCredit;
+        breakdown[bank]!['income'] = nextCredit;
       } else {
-        breakdown[bank]!['debit'] = (breakdown[bank]!['debit'] ?? 0.0) + t.amount;
+        final nextDebit = (breakdown[bank]!['debit'] ?? 0.0) + t.amount;
+        breakdown[bank]!['debit'] = nextDebit;
+        breakdown[bank]!['expense'] = nextDebit;
       }
       breakdown[bank]!['count'] = (breakdown[bank]!['count'] ?? 0.0) + 1;
     }
@@ -287,7 +461,9 @@ class AnalyticsService {
   // AI-inspired smart suggestions on what expenses can be ignored / cut down
   List<AiExpenseSuggestion> getSmartSavingsSuggestions(List<TransactionModel> transactions) {
     final suggestions = <AiExpenseSuggestion>[];
-    final expenses = transactions.where((t) => !t.isCredit).toList();
+    final expenses = transactions
+        .where((t) => !t.isCredit && t.category != 'Self Transfer')
+        .toList();
     if (expenses.isEmpty) return [];
 
     final totalExpense = expenses.fold<double>(0.0, (sum, t) => sum + t.amount);
@@ -375,7 +551,9 @@ class AnalyticsService {
   }
 
   // Clean app name helper
-  String _cleanAppName(String raw) {
+  String _cleanAppName(String raw) => cleanAppName(raw);
+
+  static String cleanAppName(String raw) {
     final lower = raw.toLowerCase().trim();
     if (lower.contains('swiggy')) return 'Swiggy';
     if (lower.contains('zomato')) return 'Zomato';
@@ -409,6 +587,48 @@ class AnalyticsService {
     final words = cleaned.split(RegExp(r'\s+'));
     return words.take(2).join(' ');
   }
+}
+
+class RecurringCommitment {
+  final String title;
+  final String category;
+  final double averageAmount;
+  final int occurrences;
+  final DateTime lastPaidDate;
+  final DateTime nextEstimatedDate;
+  final bool isAutoPay;
+
+  RecurringCommitment({
+    required this.title,
+    required this.category,
+    required this.averageAmount,
+    required this.occurrences,
+    required this.lastPaidDate,
+    required this.nextEstimatedDate,
+    this.isAutoPay = false,
+  });
+
+  String get merchantName => title;
+  String get frequencyLabel => isAutoPay ? 'AutoPay / Mandate' : 'Monthly Recurring';
+  double get totalSpent => averageAmount * occurrences;
+}
+
+class NeedsWantsSavingsBreakdown {
+  final double needsAmount;
+  final double wantsAmount;
+  final double savingsAmount;
+  final double needsPercent;
+  final double wantsPercent;
+  final double savingsPercent;
+
+  const NeedsWantsSavingsBreakdown({
+    this.needsAmount = 0.0,
+    this.wantsAmount = 0.0,
+    this.savingsAmount = 0.0,
+    this.needsPercent = 0.0,
+    this.wantsPercent = 0.0,
+    this.savingsPercent = 0.0,
+  });
 }
 
 // App spend item model

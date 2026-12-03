@@ -34,11 +34,28 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     final transactionProvider = context.read<TransactionProvider>();
     final analyticsProvider = context.read<AnalyticsProvider>();
 
+    final dateRange = transactionProvider.getCurrentDateRange();
+    final startDate = dateRange['start'];
+    final endDate = dateRange['end'];
+
+    var rangeTransactions = startDate != null && endDate != null
+        ? transactionProvider.allTransactions.where((t) {
+            return t.dateTime.isAfter(startDate.subtract(const Duration(seconds: 1))) &&
+                   t.dateTime.isBefore(endDate.add(const Duration(seconds: 1)));
+          }).toList()
+        : transactionProvider.allTransactions;
+
+    if (transactionProvider.selectedYear != null) {
+      rangeTransactions = rangeTransactions
+          .where((t) => t.dateTime.year == transactionProvider.selectedYear)
+          .toList();
+    }
+
+    analyticsProvider.updateAnalytics(rangeTransactions);
     analyticsProvider.updateMonthlyTrend(
       transactionProvider.allTransactions,
       null,
     );
-    analyticsProvider.setTimeRange(analyticsProvider.selectedTimeRange);
   }
 
   @override
@@ -55,9 +72,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             final breakdown = provider.categoryBreakdown;
             final trend = provider.monthlyTrend;
 
-            return CustomScrollView(
-              physics: const BouncingScrollPhysics(),
-              slivers: [
+            return RefreshIndicator(
+              onRefresh: () async {
+                await context.read<TransactionProvider>().syncFromSMS(limit: 200);
+                if (mounted) _refreshAnalytics();
+              },
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                slivers: [
                 // Header App Bar
                 SliverToBoxAdapter(
                   child: Padding(
@@ -74,7 +96,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                                 fontSize: 24,
                                 fontWeight: FontWeight.w800,
                                 letterSpacing: -0.6,
-                                color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                color: isDark ? Colors.white : const Color(0xFF080C14),
                               ),
                             ),
                             const SizedBox(height: 2),
@@ -90,10 +112,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                         Container(
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                            color: isDark ? const Color(0xFF131B2E) : Colors.white,
                             borderRadius: BorderRadius.circular(14),
                             border: Border.all(
-                              color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+                              color: isDark ? const Color(0x22FFFFFF) : const Color(0xFFE2E8F0),
                             ),
                           ),
                           child: const Icon(
@@ -107,7 +129,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                   ),
                 ),
 
-                // Time Range Pills
+                // Time Range Pills (Synchronized across all pages)
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
@@ -116,15 +138,17 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                       physics: const BouncingScrollPhysics(),
                       child: Row(
                         children: [
-                          _buildTimeRangePill('1 Month', TimeRange.oneMonth, provider, isDark),
+                          _buildDateRangePill('Today', DateRangeType.today, transactionProvider, isDark),
                           const SizedBox(width: 8),
-                          _buildTimeRangePill('3 Months', TimeRange.threeMonths, provider, isDark),
+                          _buildDateRangePill('This Week', DateRangeType.week, transactionProvider, isDark),
                           const SizedBox(width: 8),
-                          _buildTimeRangePill('6 Months', TimeRange.sixMonths, provider, isDark),
+                          _buildDateRangePill('This Month', DateRangeType.month, transactionProvider, isDark),
                           const SizedBox(width: 8),
-                          _buildTimeRangePill('1 Year', TimeRange.oneYear, provider, isDark),
+                          _buildDateRangePill('6 Months', DateRangeType.sixMonths, transactionProvider, isDark),
                           const SizedBox(width: 8),
-                          _buildTimeRangePill('All Time', TimeRange.all, provider, isDark),
+                          _buildDateRangePill('This Year', DateRangeType.year, transactionProvider, isDark),
+                          const SizedBox(width: 8),
+                          _buildDateRangePill('All Time', DateRangeType.all, transactionProvider, isDark),
                         ],
                       ),
                     ),
@@ -135,7 +159,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-                    child: _buildSummaryMetricsCard(provider, isDark),
+                    child: _buildSummaryMetricsCard(provider, transactionProvider, isDark),
                   ),
                 ),
 
@@ -146,7 +170,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                     child: Container(
                       padding: const EdgeInsets.all(4),
                       decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0).withOpacity(0.6),
+                        color: isDark ? const Color(0xFF131B2E) : const Color(0xFFE2E8F0).withOpacity(0.6),
                         borderRadius: BorderRadius.circular(16),
                       ),
                       child: Row(
@@ -200,6 +224,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                   child: SizedBox(height: 110),
                 ),
               ],
+            ),
             );
           },
         ),
@@ -207,27 +232,30 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     );
   }
 
-  Widget _buildTimeRangePill(
+  Widget _buildDateRangePill(
     String label,
-    TimeRange range,
-    AnalyticsProvider provider,
+    DateRangeType range,
+    TransactionProvider transactionProvider,
     bool isDark,
   ) {
-    final isSelected = provider.selectedTimeRange == range;
+    final isSelected = transactionProvider.dateRangeType == range;
     return GestureDetector(
-      onTap: () => provider.setTimeRange(range),
+      onTap: () {
+        transactionProvider.setDateRange(range);
+        _refreshAnalytics();
+      },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
           color: isSelected
               ? AppTheme.primaryColor
-              : (isDark ? const Color(0xFF1E293B) : Colors.white),
+              : (isDark ? const Color(0xFF131B2E) : Colors.white),
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
             color: isSelected
                 ? AppTheme.primaryColor
-                : (isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)),
+                : (isDark ? const Color(0x22FFFFFF) : const Color(0xFFE2E8F0)),
             width: 1,
           ),
           boxShadow: isSelected
@@ -254,14 +282,18 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     );
   }
 
-  Widget _buildSummaryMetricsCard(AnalyticsProvider provider, bool isDark) {
+  Widget _buildSummaryMetricsCard(
+    AnalyticsProvider provider,
+    TransactionProvider transactionProvider,
+    bool isDark,
+  ) {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        color: isDark ? const Color(0xFF131B2E) : Colors.white,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+          color: isDark ? const Color(0x22FFFFFF) : const Color(0xFFE2E8F0),
           width: 1.2,
         ),
         boxShadow: [
@@ -274,49 +306,60 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       ),
       child: Column(
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Period Net Flow',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              transactionProvider.drillDownAll();
+              widget.onNavigateTab?.call(2);
+            },
+            child: Column(
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Period Net Flow',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: provider.balance >= 0
+                            ? const Color(0xFF10B981).withOpacity(0.12)
+                            : const Color(0xFFEF4444).withOpacity(0.12),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Text(
+                        provider.balance >= 0 ? '+ Savings' : '- Deficit',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: provider.balance >= 0
+                              ? const Color(0xFF10B981)
+                              : const Color(0xFFEF4444),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: provider.balance >= 0
-                      ? const Color(0xFF10B981).withOpacity(0.12)
-                      : const Color(0xFFEF4444).withOpacity(0.12),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  provider.balance >= 0 ? '+ Savings' : '- Deficit',
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: provider.balance >= 0
-                        ? const Color(0xFF10B981)
-                        : const Color(0xFFEF4444),
+                const SizedBox(height: 10),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    CurrencyFormatter.format(provider.balance),
+                    style: TextStyle(
+                      fontSize: 28,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: -1,
+                      color: isDark ? Colors.white : const Color(0xFF080C14),
+                    ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Text(
-              CurrencyFormatter.format(provider.balance),
-              style: TextStyle(
-                fontSize: 28,
-                fontWeight: FontWeight.w900,
-                letterSpacing: -1,
-                color: isDark ? Colors.white : const Color(0xFF0F172A),
-              ),
+              ],
             ),
           ),
           const SizedBox(height: 16),
@@ -325,22 +368,36 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           Row(
             children: [
               Expanded(
-                child: _buildMetricPill(
-                  title: 'Income',
-                  amount: provider.totalIncome,
-                  color: const Color(0xFF10B981),
-                  icon: Icons.arrow_downward_rounded,
-                  isDark: isDark,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    transactionProvider.drillDownByType(true);
+                    widget.onNavigateTab?.call(2);
+                  },
+                  child: _buildMetricPill(
+                    title: 'Income',
+                    amount: provider.totalIncome,
+                    color: const Color(0xFF10B981),
+                    icon: Icons.arrow_downward_rounded,
+                    isDark: isDark,
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: _buildMetricPill(
-                  title: 'Expense',
-                  amount: provider.totalExpense,
-                  color: const Color(0xFFEF4444),
-                  icon: Icons.arrow_upward_rounded,
-                  isDark: isDark,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    transactionProvider.drillDownByType(false);
+                    widget.onNavigateTab?.call(2);
+                  },
+                  child: _buildMetricPill(
+                    title: 'Net Spent',
+                    amount: provider.totalExpense,
+                    color: const Color(0xFFEF4444),
+                    icon: Icons.arrow_upward_rounded,
+                    isDark: isDark,
+                  ),
                 ),
               ),
             ],
@@ -418,7 +475,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           padding: const EdgeInsets.symmetric(vertical: 8),
           decoration: BoxDecoration(
             color: isSelected
-                ? (isDark ? const Color(0xFF334155) : Colors.white)
+                ? (isDark ? const Color(0x22FFFFFF) : Colors.white)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
             boxShadow: isSelected
@@ -438,7 +495,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 fontSize: 12.5,
                 fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                 color: isSelected
-                    ? (isDark ? Colors.white : const Color(0xFF0F172A))
+                    ? (isDark ? Colors.white : const Color(0xFF080C14))
                     : (isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B)),
               ),
             ),
@@ -457,10 +514,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        color: isDark ? const Color(0xFF131B2E) : Colors.white,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+          color: isDark ? const Color(0x22FFFFFF) : const Color(0xFFE2E8F0),
           width: 1.2,
         ),
         boxShadow: [
@@ -501,7 +558,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           style: TextStyle(
             fontSize: 16,
             fontWeight: FontWeight.w700,
-            color: isDark ? Colors.white : const Color(0xFF0F172A),
+            color: isDark ? Colors.white : const Color(0xFF080C14),
           ),
         ),
         const SizedBox(height: 2),
@@ -560,7 +617,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 drawVerticalLine: false,
                 horizontalInterval: maxY / 4 > 0 ? maxY / 4 : 1000,
                 getDrawingHorizontalLine: (val) => FlLine(
-                  color: isDark ? const Color(0xFF334155).withOpacity(0.5) : const Color(0xFFE2E8F0),
+                  color: isDark ? const Color(0x22FFFFFF).withOpacity(0.5) : const Color(0xFFE2E8F0),
                   strokeWidth: 1,
                   dashArray: [4, 4],
                 ),
@@ -630,7 +687,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                         radius: 4,
                         color: const Color(0xFF10B981),
                         strokeWidth: 2,
-                        strokeColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+                        strokeColor: isDark ? const Color(0xFF131B2E) : Colors.white,
                       );
                     },
                   ),
@@ -654,7 +711,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                         radius: 4,
                         color: const Color(0xFFEF4444),
                         strokeWidth: 2,
-                        strokeColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+                        strokeColor: isDark ? const Color(0xFF131B2E) : Colors.white,
                       );
                     },
                   ),
@@ -722,7 +779,13 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                           _touchedPieIndex = null;
                           return;
                         }
-                        _touchedPieIndex = pieTouchResponse.touchedSection!.touchedSectionIndex;
+                        final idx = pieTouchResponse.touchedSection!.touchedSectionIndex;
+                        _touchedPieIndex = idx;
+                        if (event is FlTapUpEvent && idx >= 0 && idx < sortedEntries.length) {
+                          final selectedCat = sortedEntries[idx].key;
+                          context.read<TransactionProvider>().drillDownByCategory(selectedCat);
+                          widget.onNavigateTab?.call(2);
+                        }
                       });
                     },
                   ),
@@ -747,7 +810,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                     style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w800,
-                      color: isDark ? Colors.white : const Color(0xFF0F172A),
+                      color: isDark ? Colors.white : const Color(0xFF080C14),
                     ),
                   ),
                 ],
@@ -757,28 +820,46 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
         ),
         const SizedBox(height: 16),
         Wrap(
-          spacing: 12,
+          spacing: 10,
           runSpacing: 8,
           children: sortedEntries.take(6).map((e) {
             final color = AppConstants.categoryColors[e.key] ?? Colors.indigo;
-            return Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            return InkWell(
+              onTap: () {
+                context.read<TransactionProvider>().drillDownByCategory(
+                      e.key,
+                      expectedTotal: e.value,
+                    );
+                widget.onNavigateTab?.call(2);
+              },
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: color.withOpacity(isDark ? 0.14 : 0.08),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: color.withOpacity(0.25)),
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  e.key,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF334155),
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      '${e.key} • ${CurrencyFormatter.format(e.value)}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF1E293B),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             );
           }).toList(),
         ),
@@ -823,7 +904,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 drawVerticalLine: false,
                 horizontalInterval: maxY / 4 > 0 ? maxY / 4 : 1000,
                 getDrawingHorizontalLine: (val) => FlLine(
-                  color: isDark ? const Color(0xFF334155).withOpacity(0.5) : const Color(0xFFE2E8F0),
+                  color: isDark ? const Color(0x22FFFFFF).withOpacity(0.5) : const Color(0xFFE2E8F0),
                   strokeWidth: 1,
                   dashArray: [4, 4],
                 ),
@@ -926,10 +1007,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        color: isDark ? const Color(0xFF131B2E) : Colors.white,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+          color: isDark ? const Color(0x22FFFFFF) : const Color(0xFFE2E8F0),
           width: 1.2,
         ),
       ),
@@ -944,7 +1025,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
-                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                  color: isDark ? Colors.white : const Color(0xFF080C14),
                 ),
               ),
               const Icon(Icons.storefront_rounded, size: 20, color: AppTheme.primaryColor),
@@ -955,9 +1036,19 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             final percent = provider.totalExpense > 0
                 ? (app.totalAmount / provider.totalExpense)
                 : 0.0;
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Column(
+            return InkWell(
+              onTap: () {
+                final txProvider = context.read<TransactionProvider>();
+                txProvider.drillDownByApp(
+                  app.appName,
+                  expectedTotal: app.totalAmount,
+                );
+                widget.onNavigateTab?.call(2); // Jump to Activity
+              },
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Column(
                 children: [
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -969,7 +1060,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                             style: TextStyle(
                               fontSize: 13.5,
                               fontWeight: FontWeight.w600,
-                              color: isDark ? Colors.white : const Color(0xFF1E293B),
+                              color: isDark ? Colors.white : const Color(0xFF131B2E),
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -987,7 +1078,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                         style: TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w700,
-                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                          color: isDark ? Colors.white : const Color(0xFF080C14),
                         ),
                       ),
                     ],
@@ -998,12 +1089,13 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                     child: LinearProgressIndicator(
                       value: percent.clamp(0.0, 1.0),
                       minHeight: 6,
-                      backgroundColor: isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9),
+                      backgroundColor: isDark ? const Color(0x22FFFFFF) : const Color(0xFFF1F5F9),
                       valueColor: const AlwaysStoppedAnimation<Color>(AppTheme.primaryColor),
                     ),
                   ),
                 ],
               ),
+            ),
             );
           }),
         ],
@@ -1015,10 +1107,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        color: isDark ? const Color(0xFF131B2E) : Colors.white,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+          color: isDark ? const Color(0x22FFFFFF) : const Color(0xFFE2E8F0),
           width: 1.2,
         ),
       ),
@@ -1033,7 +1125,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
-                  color: isDark ? Colors.white : const Color(0xFF0F172A),
+                  color: isDark ? Colors.white : const Color(0xFF080C14),
                 ),
               ),
               const Icon(Icons.account_balance_rounded, size: 20, color: AppTheme.secondaryColor),
@@ -1045,9 +1137,16 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             final expense = entry.value['expense'] ?? 0.0;
             final income = entry.value['income'] ?? 0.0;
 
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Row(
+            return InkWell(
+              onTap: () {
+                final txProvider = context.read<TransactionProvider>();
+                txProvider.drillDownByBank(bank);
+                widget.onNavigateTab?.call(2); // Jump to Activity
+              },
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Row(
@@ -1066,7 +1165,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                         style: TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w600,
-                          color: isDark ? Colors.white : const Color(0xFF1E293B),
+                          color: isDark ? Colors.white : const Color(0xFF131B2E),
                         ),
                       ),
                     ],
@@ -1096,6 +1195,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                   ),
                 ],
               ),
+            ),
             );
           }),
         ],
@@ -1114,10 +1214,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF1E293B) : Colors.white,
+        color: isDark ? const Color(0xFF131B2E) : Colors.white,
         borderRadius: BorderRadius.circular(24),
         border: Border.all(
-          color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0),
+          color: isDark ? const Color(0x22FFFFFF) : const Color(0xFFE2E8F0),
           width: 1.2,
         ),
       ),
@@ -1129,7 +1229,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.w700,
-              color: isDark ? Colors.white : const Color(0xFF0F172A),
+              color: isDark ? Colors.white : const Color(0xFF080C14),
             ),
           ),
           const SizedBox(height: 14),
@@ -1137,9 +1237,19 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             final color = AppConstants.categoryColors[item.key] ?? Colors.indigo;
             final percent = totalExpense > 0 ? (item.value / totalExpense) : 0.0;
 
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 12),
-              child: Column(
+            return InkWell(
+              onTap: () {
+                final txProvider = context.read<TransactionProvider>();
+                txProvider.drillDownByCategory(
+                  item.key,
+                  expectedTotal: item.value,
+                );
+                widget.onNavigateTab?.call(2); // Jump to Activity
+              },
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Column(
                 children: [
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1157,7 +1267,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                             style: TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
-                              color: isDark ? Colors.white : const Color(0xFF1E293B),
+                              color: isDark ? Colors.white : const Color(0xFF131B2E),
                             ),
                           ),
                         ],
@@ -1167,7 +1277,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
-                          color: isDark ? Colors.white : const Color(0xFF0F172A),
+                          color: isDark ? Colors.white : const Color(0xFF080C14),
                         ),
                       ),
                     ],
@@ -1178,12 +1288,13 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
                     child: LinearProgressIndicator(
                       value: percent.clamp(0.0, 1.0),
                       minHeight: 6,
-                      backgroundColor: isDark ? const Color(0xFF334155) : const Color(0xFFF1F5F9),
+                      backgroundColor: isDark ? const Color(0x22FFFFFF) : const Color(0xFFF1F5F9),
                       valueColor: AlwaysStoppedAnimation<Color>(color),
                     ),
                   ),
                 ],
               ),
+            ),
             );
           }),
         ],

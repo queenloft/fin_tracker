@@ -1,4 +1,4 @@
-﻿import '../core/constants/app_constants.dart';
+import '../core/constants/app_constants.dart';
 import '../data/models/transaction_model.dart';
 
 class CategorizationService {
@@ -13,6 +13,17 @@ class CategorizationService {
     final lowerMerchant = merchant.toLowerCase();
     final lowerRaw = (rawSms ?? '').toLowerCase();
     final combinedText = '$lowerDescription $lowerMerchant $lowerRaw';
+
+        // Self-transfer / internal movement detection
+    if (combinedText.contains('self transfer') ||
+        combinedText.contains('to own a/c') ||
+        combinedText.contains('to self') ||
+        combinedText.contains('transfer to self') ||
+        combinedText.contains('from own a/c') ||
+        combinedText.contains('linked account') ||
+        combinedText.contains('internal transfer')) {
+      return AppConstants.categoryTransfer;
+    }
 
     // Special handling for credit transactions
     if (isCredit) {

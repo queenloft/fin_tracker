@@ -1,14 +1,64 @@
 class SmsPatterns {
-  // Common amount patterns
+  /// Cleans RCS markdown formatting (*bold*, _italic_), HTML tags/entities,
+  /// and normalizes whitespace while keeping line structure readable.
+  static String cleanRichFormatting(String input) {
+    if (input.isEmpty) return input;
+    var text = input
+        // Strip common HTML tags if from Gmail/HTML snippet
+        .replaceAll(RegExp(r'<style[^>]*>[\s\S]*?</style>', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'<script[^>]*>[\s\S]*?</script>', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+        .replaceAll(RegExp(r'</(?:p|div|tr|li|h[1-6])>', caseSensitive: false), '\n')
+        .replaceAll(RegExp(r'<[^>]+>'), ' ')
+        // Decode common HTML entities
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&#8377;', '₹')
+        .replaceAll('&#x20b9;', '₹')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        // Remove zero-width characters & bullet symbols common in RCS cards
+        .replaceAll(RegExp(r'[\u200B-\u200D\uFEFF]'), '')
+        .replaceAll(RegExp(r'[•▪▸►●]'), ' ');
+
+    // Remove RCS markdown asterisks/underscores around words/amounts (*₹1,500.00* -> ₹1,500.00)
+    // but preserve masked account numbers like **1234 or XX*1234
+    text = text.replaceAllMapped(
+      RegExp(r'\*+([^*]+)\*+'),
+      (m) => m.group(1) ?? '',
+    );
+    text = text.replaceAll('/-', '');
+    return text.replaceAll(RegExp(r'[ \t]+'), ' ').trim();
+  }
+
+  // Common amount patterns (supports both Indian 1,00,000.00 and International 100,000.00 formats)
   static final List<RegExp> amountPatterns = [
-    // Rs. 1,234.56 or Rs.1234.56 or Rs 1234.56
-    RegExp(r'Rs\.?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)', caseSensitive: false),
-    // INR 1,234.56 or INR1234.56
-    RegExp(r'INR\.?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)', caseSensitive: false),
-    // ₹1,234.56 or ₹ 1234.56
-    RegExp(r'₹\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)', caseSensitive: false),
-    // 1234.56 rupees / INR / Rs
-    RegExp(r'(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:INR|Rs\.?|rupees)', caseSensitive: false),
+    // Rs. 1,23,456.78 or Rs.1234.56 or Rs: 1234.56
+    RegExp(
+      r'Rs\.?\s*:?\s*\*?\s*(\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)',
+      caseSensitive: false,
+    ),
+    // INR 1,23,456.78 or INR1234.56
+    RegExp(
+      r'INR\.?\s*:?\s*\*?\s*(\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)',
+      caseSensitive: false,
+    ),
+    // ₹1,23,456.78 or ₹ 1234.56
+    RegExp(
+      r'₹\s*:?\s*\*?\s*(\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)',
+      caseSensitive: false,
+    ),
+    // 1,23,456.78 rupees / INR / Rs / Cr / Dr
+    RegExp(
+      r'(\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:INR|Rs\.?|rupees)',
+      caseSensitive: false,
+    ),
+    // RCS key-value formatted amount: "Amount Credited : 5,000.00" or "Amount : 1,200.00"
+    RegExp(
+      r'(?:amount\s*(?:credited|debited|paid|received)?|credit\s*amount|debit\s*amount|txn\s*amount)\s*[:\-]\s*(?:Rs\.?|INR|₹)?\s*(\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)',
+      caseSensitive: false,
+    ),
   ];
 
   // Debit/Expense Keywords
@@ -28,12 +78,20 @@ class SmsPatterns {
     'transferred',
     'debited from',
     'deducted from',
+    'auto-debited',
+    'autodebited',
+    'mandate',
   ];
 
-  // Credit/Income Keywords
+  // Credit/Income Keywords (including RCS & Email formatted credit alerts)
   static final List<String> creditKeywords = [
     'credited',
     'credit',
+    'credit alert',
+    'amount credited',
+    'money received',
+    'payment received',
+    'funds received',
     'received',
     'deposited',
     'deposit',
@@ -42,9 +100,26 @@ class SmsPatterns {
     'salary',
     'income',
     'added',
-    'transferred to',
+    'transferred to your',
+    'sent to your',
     'credited to',
+    'credited with',
+    'credited by',
+    'credited in',
+    'credit of',
+    'has a credit',
     'received in',
+    'reversed',
+    'neft cr',
+    'imps cr',
+    'upi cr',
+    'rtgs cr',
+    'ach cr',
+    'nach cr',
+    'type: credit',
+    'type : credit',
+    'transaction type: credit',
+    '(cr)',
   ];
 
   // Transaction Type Patterns
@@ -101,6 +176,49 @@ class SmsPatterns {
       RegExp(r'pnb', caseSensitive: false),
       RegExp(r'punjab national', caseSensitive: false),
     ],
+    'IDFC First': [
+      RegExp(r'idfc', caseSensitive: false),
+    ],
+    'IndusInd': [
+      RegExp(r'indusind', caseSensitive: false),
+      RegExp(r'indusb', caseSensitive: false),
+    ],
+    'Yes Bank': [
+      RegExp(r'yes\s*bank', caseSensitive: false),
+      RegExp(r'yesbnk', caseSensitive: false),
+    ],
+    'Federal': [
+      RegExp(r'federal', caseSensitive: false),
+      RegExp(r'fedbnk', caseSensitive: false),
+    ],
+    'Canara': [
+      RegExp(r'canara', caseSensitive: false),
+      RegExp(r'canbnk', caseSensitive: false),
+    ],
+    'BoB': [
+      RegExp(r'bank of baroda', caseSensitive: false),
+      RegExp(r'bobtxn', caseSensitive: false),
+      RegExp(r'baroda', caseSensitive: false),
+    ],
+    'Union Bank': [
+      RegExp(r'union bank', caseSensitive: false),
+      RegExp(r'unionb', caseSensitive: false),
+    ],
+    'AU Bank': [
+      RegExp(r'au\s*bank', caseSensitive: false),
+      RegExp(r'aubank', caseSensitive: false),
+    ],
+    'OneCard': [
+      RegExp(r'onecard', caseSensitive: false),
+      RegExp(r'fpl technologies', caseSensitive: false),
+    ],
+    'Amazon Pay': [
+      RegExp(r'amazon\s*pay', caseSensitive: false),
+      RegExp(r'amzpay', caseSensitive: false),
+    ],
+    'CRED': [
+      RegExp(r'\bcred\b', caseSensitive: false),
+    ],
     'Paytm': [
       RegExp(r'paytm', caseSensitive: false),
     ],
@@ -137,17 +255,28 @@ class SmsPatterns {
 
   // Merchant/Description extraction patterns
   static final List<RegExp> merchantPatterns = [
+    // UPI slash-delimited format: UPI/P2M/123456789/MERCHANT NAME
+    RegExp(r'UPI/(?:P2M|P2A|P2P)?/?[0-9]+/([A-Za-z0-9\s&.-]{3,30})(?:/|\s|$)', caseSensitive: false),
+    // "Info: UPI/123456/MERCHANT" or "Info: NEFT-..."
+    RegExp(r'Info:\s*(?:UPI/[^/]+/)?([A-Za-z0-9\s&.-]{3,30})(?:/|\.|\s+on|$)', caseSensitive: false),
+    // RCS key-value "From : SENDER" / "Sender : NAME" / "Paid to : MERCHANT" / "Merchant : NAME"
+    RegExp(r'(?:merchant|paid\s+to|received\s+from|remitter|sender|beneficiary)\s*[:\-]\s*([A-Za-z0-9\s&.-]{3,30})(?:\n|\.|\s+on|\s+ref|$)', caseSensitive: false),
     // "at MERCHANT_NAME"
-    RegExp(r'at\s+([A-Z][A-Za-z0-9\s&.-]+?)(?:\s+on|\s+dated|\s+\d|\.|$)', caseSensitive: false),
+    RegExp(r'at\s+([A-Z][A-Za-z0-9\s&.-]+?)(?:\s+on|\s+dated|\s+ref|\s+upi|\s+avl|\s+\d|\.|$)', caseSensitive: false),
     // "to MERCHANT_NAME"
-    RegExp(r'to\s+([A-Z][A-Za-z0-9\s&.-]+?)(?:\s+on|\s+dated|\s+\d|\.|$)', caseSensitive: false),
+    RegExp(r'to\s+([A-Z][A-Za-z0-9\s&.-]+?)(?:\s+on|\s+dated|\s+ref|\s+upi|\s+avl|\s+\d|\.|$)', caseSensitive: false),
+    // "from SENDER_NAME"
+    RegExp(r'from\s+([A-Z][A-Za-z0-9\s&.-]+?)(?:\s+on|\s+dated|\s+ref|\s+upi|\s+avl|\s+via|\s+\d|\.|$)', caseSensitive: false),
+    // "towards MERCHANT_NAME"
+    RegExp(r'towards\s+([A-Za-z0-9\s&.-]+?)(?:\s+on|\s+dated|\s+ref|\s+\d|\.|$)', caseSensitive: false),
     // "on MERCHANT_NAME"
-    RegExp(r'on\s+([A-Z][A-Za-z0-9\s&.-]+?)(?:\s+dated|\s+\d|\.|$)', caseSensitive: false),
+    RegExp(r'on\s+([A-Z][A-Za-z0-9\s&.-]+?)(?:\s+dated|\s+ref|\s+\d|\.|$)', caseSensitive: false),
   ];
 
-  // Helper method to check if SMS is a transaction SMS
+  // Helper method to check if SMS / RCS / Email is a transaction message
   static bool isTransactionSMS(String sms) {
-    final lowerSms = sms.toLowerCase();
+    final cleaned = cleanRichFormatting(sms);
+    final lowerSms = cleaned.toLowerCase();
 
     // Fast-fail OTP messages
     if (lowerSms.contains('otp') ||
@@ -161,17 +290,27 @@ class SmsPatterns {
     final hasDebitKeyword = debitKeywords.any((keyword) => lowerSms.contains(keyword));
     final hasCreditKeyword = creditKeywords.any((keyword) => lowerSms.contains(keyword));
 
-    // Check for explicit currency pattern or currency symbol
-    final hasAmount = amountPatterns.any((pattern) => pattern.hasMatch(sms)) ||
-        RegExp(r'(?:Rs\.?|INR|₹|\brupees\b)', caseSensitive: false).hasMatch(sms);
+    // Check for explicit currency pattern or currency symbol or RCS key-value amount
+    final hasAmount = amountPatterns.any((pattern) => pattern.hasMatch(cleaned)) ||
+        RegExp(r'(?:Rs\.?|INR|₹|\brupees\b)', caseSensitive: false).hasMatch(cleaned);
 
     return (hasDebitKeyword || hasCreditKeyword) && hasAmount;
   }
 
-  // Helper method to check if sender is a bank/financial service
-  static bool isBankSender(String sender) {
-    final lowerSender = sender.toLowerCase();
-    
+  // Helper method to check if sender is a bank/financial service (supports RCS & Gmail senders)
+  static bool isBankSender(String sender, [String? messageBody]) {
+    final lowerSender = sender.toLowerCase().trim();
+
+    // RCS Business Messaging verified agent domains (@rbm.goog) or RCS markers
+    if (lowerSender.contains('@rbm.goog') ||
+        lowerSender.contains('rbm.') ||
+        lowerSender.contains('rcs') ||
+        lowerSender.contains('alerts') ||
+        lowerSender.contains('notify') ||
+        lowerSender.contains('statement')) {
+      return true;
+    }
+
     // Common bank sender patterns (keywords)
     final bankKeywords = [
       'bank',
@@ -181,6 +320,7 @@ class SmsPatterns {
       'paytm',
       'phonepe',
       'gpay',
+      'google pay',
       'bhim',
       'sbi',
       'hdfc',
@@ -194,6 +334,7 @@ class SmsPatterns {
       'idbi',
       'yes',
       'indus',
+      'idfc',
       'federal',
       'rbl',
       'citi',
@@ -219,28 +360,50 @@ class SmsPatterns {
       'tmb', // Tamilnad Mercantile Bank
       'kvb', // Karur Vysya Bank
       'dcb', // DCB Bank
+      'cub', // City Union Bank
+      'equitas',
+      'ujjivan',
+      'bandhan',
+      'saraswat',
+      'south indian',
+      'sib',
       'jammu',
       'kashmir',
+      'aubank',
+      'onecard',
+      'slice',
+      'jupiter',
+      'fi',
+      'cred',
+      'amzpay',
+      'amazon',
+      'razorpay',
+      'cashfree',
+      'billdesk',
+      'npci',
     ];
-    
+
     // Check for bank keywords
     if (bankKeywords.any((keyword) => lowerSender.contains(keyword))) {
       return true;
     }
-    
+
     // Check for common alphanumeric sender ID patterns
     // Format: XX-BANKNAME or VM-BANKNAME or AD-BANKNAME
-    final alphanumericPattern = RegExp(r'^[A-Z]{2}-[A-Z]+$', caseSensitive: false);
+    final alphanumericPattern = RegExp(r'^[A-Z]{2}-[A-Z0-9]+(?:-[A-Z])?$', caseSensitive: false);
     if (alphanumericPattern.hasMatch(sender)) {
       return true;
     }
-    
+
     // Check for sender IDs that start with common prefixes
-    final prefixes = ['vm-', 'ad-', 'ax-', 'tm-', 'bp-', 'tx-', 'bk-'];
+    final prefixes = [
+      'vm-', 'ad-', 'ax-', 'tm-', 'bp-', 'tx-', 'bk-',
+      'jd-', 'jm-', 'jx-', 'cp-', 'vz-', 'vk-', 'vd-', 'va-', 'jk-', 'bw-', 'bz-'
+    ];
     if (prefixes.any((prefix) => lowerSender.startsWith(prefix))) {
       return true;
     }
-    
+
     // Check for 6-character alphanumeric codes (common for banks)
     final sixCharPattern = RegExp(r'^[A-Z0-9]{6}$', caseSensitive: false);
     if (sixCharPattern.hasMatch(sender)) {
@@ -249,15 +412,34 @@ class SmsPatterns {
         return true;
       }
     }
-    
+
+    // Fallback for RCS / rich business messages where sender may be a display name or bot number:
+    // accept if the message body has strong banking/UPI markers AND is a transaction SMS
+    if (messageBody != null && messageBody.isNotEmpty) {
+      final cleanBody = cleanRichFormatting(messageBody).toLowerCase();
+      final hasStrongBankingMarker = RegExp(
+        r'\b(?:a/c|acct|account|upi|utr|rrn|neft|imps|rtgs|avl\.?\s*bal|available\s*bal|credited\s+to|credited\s+with|debited\s+from|credit\s+alert|debit\s+alert|amount\s+credited|amount\s+debited|vpa)\b',
+        caseSensitive: false,
+      ).hasMatch(cleanBody);
+      if (hasStrongBankingMarker && isTransactionSMS(cleanBody)) {
+        return true;
+      }
+    }
+
     return false;
   }
 
-  // Helper to extract clean amount (remove commas)
+  // Helper to extract clean amount (remove commas, markdown, and currency symbols)
   static double? parseAmount(String amountStr) {
     try {
-      // Remove commas and parse
-      final cleanAmount = amountStr.replaceAll(',', '');
+      final cleanAmount = amountStr
+          .replaceAll(',', '')
+          .replaceAll('*', '')
+          .replaceAll('_', '')
+          .replaceAll('/-', '')
+          .replaceAll(RegExp(r'[^\d.]'), '')
+          .trim();
+      if (cleanAmount.isEmpty) return null;
       return double.parse(cleanAmount);
     } catch (e) {
       return null;
