@@ -58,7 +58,7 @@
             android:value="2" />
         <meta-data
             android:name="com.google.android.geo.API_KEY"
-            android:value="AIzaSyAWcHyIv3n5lAlimiEppM72keIL7nYN7Ts"/>
+            android:value="AIzaSyCGyV8kKU_0-wGWRRlxXdoqkU7-2z_U6es"/>
             
         <!-- Background Service for Location Tracking -->
         <service

@@ -51,8 +51,8 @@ class DefaultFirebaseOptions {
   );
 
   static const FirebaseOptions android = FirebaseOptions(
-    apiKey: 'AIzaSyAWcHyIv3n5lAlimiEppM72keIL7nYN7Ts',
-    appId: '1:819096658243:android:68ea7561f429a13cfa8ff6',
+    apiKey: 'AIzaSyCGyV8kKU_0-wGWRRlxXdoqkU7-2z_U6es',
+    appId: '1:819096658243:android:05148a62e51b03ecfa8ff6',
     messagingSenderId: '819096658243',
     projectId: 'goldscheme-b4f0e',
     storageBucket: 'goldscheme-b4f0e.firebasestorage.app',
