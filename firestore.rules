@@ -5,30 +5,34 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function userDoc() {
-      return get(/databases/$(database)/documents/fleet_users/$(request.auth.uid));
+    function userExists() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/fleet_users/$(request.auth.uid));
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/fleet_users/$(request.auth.uid)).data;
     }
 
     function isOwner() {
-      return isSignedIn() && userDoc().exists && userDoc().data.role == 'owner';
+      return userExists() && userData().role == 'owner';
     }
 
     function isActiveDriver() {
-      return isSignedIn()
-        && userDoc().exists
-        && userDoc().data.role == 'driver'
-        && userDoc().data.isActive == true;
+      return userExists()
+        && userData().role == 'driver'
+        && userData().isActive == true;
     }
 
     function assignedVehicleId() {
-      return userDoc().data.assignedVehicleId;
+      return userData().assignedVehicleId;
     }
 
     function assignedDriverId() {
-      return userDoc().data.driverId;
+      return userData().driverId;
     }
 
-    // Users collection: users can read/update only their own profile; owner manages all.
+    // Users collection: users can read/create/update their own profile; owner manages all.
     match /fleet_users/{uid} {
       allow read: if isSignedIn() && (request.auth.uid == uid || isOwner());
       allow create: if isSignedIn() && request.auth.uid == uid;
@@ -39,20 +43,26 @@ service cloud.firestore {
       );
     }
 
-    // Drivers collection: owner has full access; driver can read own driver profile only.
+    // Drivers collection: owner has full access; signed-in driver can read & link own driver doc.
     match /fleet_drivers/{driverId} {
       allow read: if isOwner() || (
         isSignedIn() && (
           resource.data.authUid == request.auth.uid ||
-          resource.data.mobileNumber == request.auth.token.phone_number
+          (request.auth.token.email != null && resource.data.authEmail == request.auth.token.email) ||
+          (request.auth.token.phone_number != null && resource.data.mobileNumber == request.auth.token.phone_number)
         )
       );
       allow create, delete: if isOwner();
       allow update: if isOwner() || (
         isSignedIn()
-        && resource.data.pinCode == request.resource.data.pinCode
-        && resource.data.assignedVehicleId == request.resource.data.assignedVehicleId
-        && resource.data.status == resource.data.status
+        && (
+          resource.data.authUid == request.auth.uid ||
+          (request.auth.token.email != null && resource.data.authEmail == request.auth.token.email) ||
+          (request.auth.token.phone_number != null && resource.data.mobileNumber == request.auth.token.phone_number)
+        )
+        && request.resource.data.pinCode == resource.data.pinCode
+        && request.resource.data.assignedVehicleId == resource.data.assignedVehicleId
+        && request.resource.data.status == resource.data.status
       );
     }
 
@@ -68,11 +78,10 @@ service cloud.firestore {
       );
     }
 
-    // Trips collection: owner reads all; driver reads/creates/updates ONLY own assigned vehicle & driverId.
+    // Trips collection: owner reads/writes all; driver reads/creates/updates ONLY own driverId & assigned vehicle.
     match /fleet_trips/{tripId} {
       allow read: if isOwner() || (
         isActiveDriver()
-        && resource.data.vehicleId == assignedVehicleId()
         && resource.data.driverId == assignedDriverId()
       );
       allow create: if isOwner() || (

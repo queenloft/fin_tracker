@@ -62,20 +62,11 @@ class AuthRepository {
             (e.code == 'user-not-found' ||
                 e.code == 'invalid-credential' ||
                 e.code == 'INVALID_LOGIN_CREDENTIALS')) {
-          // Check if default owner user already exists in Firestore; if not, auto-provision
-          final existingOwners = await _db
-              .collection(FleetConfig.colUsers)
-              .where('role', isEqualTo: 'owner')
-              .limit(1)
-              .get();
-          if (existingOwners.docs.isEmpty) {
-            cred = await _auth.createUserWithEmailAndPassword(
-              email: cleanEmail,
-              password: password,
-            );
-          } else {
-            rethrow;
-          }
+          // Auto-provision default Owner user on first sign-in (no pre-auth Firestore read)
+          cred = await _auth.createUserWithEmailAndPassword(
+            email: cleanEmail,
+            password: password,
+          );
         } else {
           rethrow;
         }
@@ -174,23 +165,15 @@ class AuthRepository {
         if (e.code == 'user-not-found' ||
             e.code == 'invalid-credential' ||
             e.code == 'INVALID_LOGIN_CREDENTIALS') {
-          // Check if driver exists in fleet_drivers (seeded or created by owner) with matching PIN
-          final driverSnap = await _db
-              .collection(FleetConfig.colDrivers)
-              .where('mobileNumber', isEqualTo: normalized)
-              .limit(1)
-              .get();
-
-          if (driverSnap.docs.isNotEmpty) {
-            final dData = driverSnap.docs.first.data();
-            if (dData['pinCode'] == pin.trim()) {
-              cred = await _auth.createUserWithEmailAndPassword(
-                email: authEmail,
-                password: pin.trim(),
-              );
-            } else {
-              throw Exception('Invalid mobile number or PIN.');
-            }
+          // Auto-provision seeded initial drivers on first login (no pre-auth Firestore read)
+          final matchingSeed = FleetConfig.seedDrivers.where(
+            (s) => s.mobile == normalized && s.pin == pin.trim(),
+          );
+          if (matchingSeed.isNotEmpty) {
+            cred = await _auth.createUserWithEmailAndPassword(
+              email: authEmail,
+              password: pin.trim(),
+            );
           } else {
             rethrow;
           }
@@ -266,11 +249,17 @@ class AuthRepository {
     required String mobile,
     required String authMethod,
   }) async {
-    final driverSnap = await _db
-        .collection(FleetConfig.colDrivers)
-        .where('mobileNumber', isEqualTo: mobile)
-        .limit(1)
-        .get();
+    final driverSnap = authMethod == 'pin'
+        ? await _db
+            .collection(FleetConfig.colDrivers)
+            .where('authEmail', isEqualTo: FleetConfig.driverAuthEmail(mobile))
+            .limit(1)
+            .get()
+        : await _db
+            .collection(FleetConfig.colDrivers)
+            .where('mobileNumber', isEqualTo: mobile)
+            .limit(1)
+            .get();
 
     if (driverSnap.docs.isEmpty) {
       await _auth.signOut();

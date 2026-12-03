@@ -62,8 +62,11 @@ final driverTripsProvider =
 });
 
 final activeVehicleTripProvider =
-    StreamProvider.family<TripModel?, String>((ref, vehicleId) {
-  return ref.watch(tripRepositoryProvider).watchActiveTripForVehicle(vehicleId);
+    StreamProvider.family<TripModel?, ({String vehicleId, String driverId})>(
+        (ref, args) {
+  return ref
+      .watch(tripRepositoryProvider)
+      .watchActiveTripForVehicle(args.vehicleId, driverId: args.driverId);
 });
 
 final alertsStreamProvider = StreamProvider<List<FleetAlert>>((ref) {

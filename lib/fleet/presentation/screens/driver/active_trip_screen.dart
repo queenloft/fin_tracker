@@ -225,7 +225,12 @@ class _ActiveTripScreenState extends ConsumerState<ActiveTripScreen> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Active Trip Tracking')),
-      body: ref.watch(activeVehicleTripProvider(vehicleId)).when(
+      body: ref
+          .watch(activeVehicleTripProvider((
+            vehicleId: vehicleId,
+            driverId: widget.fleetUser.driverId ?? '',
+          )))
+          .when(
             loading: () => const Center(child: CircularProgressIndicator()),
             error: (e, _) => Center(child: Text('Error: $e')),
             data: (trip) {

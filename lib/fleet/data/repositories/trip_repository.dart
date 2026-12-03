@@ -22,16 +22,20 @@ class TripRepository {
         snap.docs.map((d) => TripModel.fromMap(d.data(), id: d.id)).toList());
   }
 
-  Stream<TripModel?> watchActiveTripForVehicle(String vehicleId) {
-    return _db
+  Stream<TripModel?> watchActiveTripForVehicle(
+    String vehicleId, {
+    String? driverId,
+  }) {
+    Query<Map<String, dynamic>> query = _db
         .collection(FleetConfig.colTrips)
         .where('vehicleId', isEqualTo: vehicleId)
-        .where('status', isEqualTo: 'active')
-        .limit(1)
-        .snapshots()
-        .map((snap) => snap.docs.isEmpty
-            ? null
-            : TripModel.fromMap(snap.docs.first.data(), id: snap.docs.first.id));
+        .where('status', isEqualTo: 'active');
+    if (driverId != null && driverId.isNotEmpty) {
+      query = query.where('driverId', isEqualTo: driverId);
+    }
+    return query.limit(1).snapshots().map((snap) => snap.docs.isEmpty
+        ? null
+        : TripModel.fromMap(snap.docs.first.data(), id: snap.docs.first.id));
   }
 
   /// Starts a trip only if:
